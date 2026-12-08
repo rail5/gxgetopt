@@ -1,0 +1,732 @@
+// Copyright (C) 2026 Andrew S. Rightenburg
+
+// generalized getopt
+// goal: "getopt's parsing is just a special-case of ..."
+
+#pragma once
+
+// Throw a compiler error if the C++ version is less than C++23
+#if __cplusplus < 202302L
+#error "ggetopt.h requires C++23 or later"
+#endif
+
+#include <algorithm>
+#include <queue>
+#include <string_view>
+#include <cstdint>
+#include <array>
+#include <functional>
+#include <stdexcept>
+#include <optional>
+#include <iostream>
+#include <type_traits>
+#include <utility>
+#include <span>
+#include <cstddef>
+#include <iterator>
+
+namespace GXGetOpt {
+
+namespace Helpers {
+
+constexpr bool is_whitespace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
+constexpr bool is_whitespace_but_not_newline(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v'; }
+
+template<std::size_t N>
+struct FixedString {
+	std::array<char, N> data{};
+	std::size_t size = 0;
+	constexpr FixedString() = default;
+	constexpr FixedString(const char (&str)[N]) {
+		while (size + 1 < N && str[size] != '\0') {
+			data[size] = str[size];
+			size++;
+		}
+		if (size < N) data[size] = '\0';
+	}
+	constexpr ~FixedString() = default;
+	constexpr FixedString(const FixedString& other) = default;
+	constexpr FixedString(FixedString&& other) noexcept = default;
+	constexpr FixedString& operator=(const FixedString& other) = default;
+	constexpr FixedString& operator=(FixedString&& other) = default;
+
+	constexpr const char* c_str() const { return data.data(); }
+
+	constexpr char& operator[](std::size_t index) { return data[index]; }
+	constexpr const char& operator[](std::size_t index) const { return data[index]; }
+	constexpr const char& at(std::size_t index) const { return data.at(index); }
+
+	constexpr void append(const char* str) {
+		std::size_t index = 0;
+		while (str[index] != '\0' && size < N) {
+			data[size++] = str[index++];
+		}
+	}
+
+	constexpr void append(char c) {
+		if (size < N) data[size++] = c;
+	}
+
+	constexpr void append(char c, std::size_t count) {
+		for (std::size_t i = 0; i < count && size < N; i++) {
+			data[size++] = c;
+		}
+	}
+
+	constexpr void append(std::string_view sv) {
+		for (std::size_t i = 0; i < sv.size() && size < N; i++) {
+			data[size++] = sv[i];
+		}
+	}
+
+	constexpr std::string_view view() const { return std::string_view(data.data(), size); }
+	constexpr operator std::string_view() const { return view(); }
+
+	constexpr std::size_t length() const { return size; }
+
+	constexpr bool empty() const { return size == 0; }
+
+	constexpr std::optional<std::size_t> find(char c, std::size_t start = 0) const {
+		for (std::size_t i = start; i < size; i++) {
+			if (data[i] == c) return i;
+		}
+		return std::nullopt;
+	}
+
+	constexpr std::optional<std::size_t> find_first_of(const char* chars, std::size_t start = 0) const {
+		for (std::size_t i = start; i < size; i++) {
+			for (std::size_t j = 0; chars[j] != '\0'; j++) {
+				if (data[i] == chars[j]) return i;
+			}
+		}
+		return std::nullopt;
+	}
+
+	constexpr bool contains(char c) const {
+		for (std::size_t i = 0; i < size; i++) {
+			if (data[i] == c) return true;
+		}
+		return false;
+	}
+	
+	constexpr bool contains(const char* chars) const {
+		return find_first_of(chars) != std::nullopt;
+	}
+
+	/**
+	 * @brief Get the next word from the string, starting from the given index.
+	 *
+	 * A word is defined as a sequence of non-whitespace characters.
+	 *
+	 * The returned pair contains the word as a string_view and the index of the next character after the word.
+	 * 
+	 * @param start The index to start searching for the next word.
+	 * @return constexpr std::pair<std::string_view, std::size_t> A pair containing the next word and the index of the next character after the word.
+	 */
+	constexpr std::pair<std::string_view, std::size_t> get_next_word(std::size_t start) const {
+		// Skip leading whitespace
+		while (start < size && is_whitespace(data[start])) start++;
+		if (start >= size) return {std::string_view(), start}; // No more words
+		std::size_t word_start = start;
+		while (start < size && !is_whitespace(data[start])) start++;
+		return {std::string_view(data.data() + word_start, start - word_start), start};
+	}
+
+};
+
+// Deduction guide for FixedString to allow for easier construction from string literals
+template <std::size_t N>
+FixedString(const char (&)[N]) -> FixedString<N>;
+
+} // namespace Helpers
+
+enum class ArgumentRequirement : std::uint8_t {
+	NoArgument = 0,
+	RequiredArgument = 1,
+	OptionalArgument = 2,
+};
+
+template <
+	int short_opt,
+	Helpers::FixedString long_opt,
+	Helpers::FixedString description,
+	Helpers::FixedString placeholder_text = "arg",
+	ArgumentRequirement arg_requirement = ArgumentRequirement::NoArgument
+>
+struct Option {
+	static constexpr auto shortOption = short_opt;
+	static constexpr auto longOption = long_opt;
+	static constexpr auto descriptionText = description;
+	static constexpr auto argumentPlaceholder = placeholder_text;
+	static constexpr ArgumentRequirement argRequirement = arg_requirement;
+
+	static constexpr bool canBeParsedByShortOption() { return shortOption >= 33 && shortOption <= 126; } // Printable (non-whitespace) ASCII range
+	static constexpr bool canBeParsedByLongOption() { return !longOption.empty(); }
+
+	static_assert(canBeParsedByShortOption() || canBeParsedByLongOption(), "Option must have at least one parseable short or long option.");
+	static_assert(!longOption.contains('='), "Long option cannot contain '=' character.");
+	static_assert(shortOption > 0, "Short option must be greater than 0. Negative numbers and 0 are reserved for special cases in ParsedOption.");
+};
+
+enum Sentinel : std::int8_t {
+	NonOptionArgument = 0,
+	EndOfOptions = -1,
+	MissingRequiredArgument = -2,
+	UnrecognizedOption = -3,
+};
+
+template <class T>
+concept option_like = requires {
+	std::remove_cvref_t<T>::shortOption;
+	std::remove_cvref_t<T>::longOption;
+	std::remove_cvref_t<T>::descriptionText;
+	std::remove_cvref_t<T>::argumentPlaceholder;
+	std::remove_cvref_t<T>::argRequirement;
+};
+
+struct OptionView {
+	int shortOption = '\0';
+	std::string_view longOption;
+	std::string_view description;
+	ArgumentRequirement argRequirement = ArgumentRequirement::NoArgument;
+	std::string_view argumentPlaceholder;
+
+	constexpr bool canBeParsedByShortOption() const { return shortOption >= 33 && shortOption <= 126; } // Printable (non-whitespace) ASCII range
+	constexpr bool canBeParsedByLongOption() const { return !longOption.empty(); }
+
+	constexpr OptionView() = default;
+	constexpr OptionView(option_like auto&& option)
+		: shortOption(option.shortOption),
+		longOption(option.longOption),
+		description(option.descriptionText),
+		argRequirement(option.argRequirement),
+		argumentPlaceholder(option.argumentPlaceholder) {}
+};
+
+class ParsedOption {
+	public:
+		ParsedOption() = delete;
+		ParsedOption(int shortOpt, std::string_view receivedOpt, bool negated, std::optional<std::string_view> arg = std::nullopt)
+			: shortOption(shortOpt), receivedOption(receivedOpt), negated(negated), argument(arg) {}
+
+		int getShortOption() const { return shortOption; }
+		std::string_view getParsedOptionString() const { return receivedOption; }
+		const std::optional<std::string_view>& getArgument() const { return argument; }
+		bool hasArgument() const { return argument.has_value(); }
+		bool isNegated() const { return negated; }
+
+		bool isNonOptionArgument() const { return shortOption == Sentinel::NonOptionArgument; }
+		bool isEndOfOptions() const { return shortOption == Sentinel::EndOfOptions; }
+		bool isMissingRequiredArgument() const { return shortOption == Sentinel::MissingRequiredArgument; }
+		bool isUnrecognizedOption() const { return shortOption == Sentinel::UnrecognizedOption; }
+
+		operator bool() const { return !isEndOfOptions(); }
+	private:
+		/// @brief The unique ShortOpt that identifies this option.
+		int shortOption;
+		/// @brief The actual option string that was parsed, which may have been the short option or the long option.
+		std::string_view receivedOption;
+		/// @brief The argument received for this option, if any.
+		std::optional<std::string_view> argument;
+		/// @brief Whether this option was negated (i.e., specified with a "negated" prefix). This is only relevant if the parser is configured to support negated options.
+		bool negated = false;
+};
+
+template <
+	Helpers::FixedString ShortPrefix = "-",
+	Helpers::FixedString LongPrefix = "--",
+	bool negatedOptionsEnabled = false,
+	Helpers::FixedString negated_ShortPrefix = "+",
+	Helpers::FixedString negated_LongPrefix = "++"
+>
+struct ParserCFG {
+	static constexpr auto short_option_prefix = ShortPrefix;
+	static constexpr auto long_option_prefix = LongPrefix;
+	static constexpr bool negated_options_enabled = negatedOptionsEnabled;
+	static constexpr auto negated_short_option_prefix = negated_ShortPrefix;
+	static constexpr auto negated_long_option_prefix = negated_LongPrefix;
+
+	static_assert([]() consteval {
+		if (short_option_prefix.view() == long_option_prefix.view()) return false;
+		if (negated_options_enabled) {
+			if (short_option_prefix.view() == negated_short_option_prefix.view()) return false;
+			if (short_option_prefix.view() == negated_long_option_prefix.view()) return false;
+			if (long_option_prefix.view() == negated_short_option_prefix.view()) return false;
+			if (long_option_prefix.view() == negated_long_option_prefix.view()) return false;
+			if (negated_short_option_prefix.view() == negated_long_option_prefix.view()) return false;
+		}
+		return true;
+	}(), "All option prefixes must be unique.");
+};
+
+template <ParserCFG config, Option... Options>
+class OptionParser {
+	public:
+		void setInputSource(int argc, char** argv) {
+			input_source = std::pair<int, char**>(argc, argv);
+			clearState();
+			nextArg(); // skip argv[0]
+		}
+		void setInputSource(std::span<const char*> args) {
+			input_source = args;
+			clearState();
+		}
+		void setInputSource(std::span<const std::string_view> args) {
+			input_source = args;
+			clearState();
+		}
+
+		ParsedOption next() {
+			const std::size_t max = [this]() -> std::size_t {
+				if (std::holds_alternative<std::monostate>(input_source)) return 0;
+				if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::get<std::pair<int, char**>>(input_source).first;
+				if (std::holds_alternative<std::span<const char*>>(input_source)) return std::get<std::span<const char*>>(input_source).size();
+				if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source).size();
+				return 0;
+			}();
+
+			if (current_index >= max) return ParsedOption{Sentinel::EndOfOptions, "", false};
+
+			std::string_view current = [this]() -> std::string_view {
+				if (std::holds_alternative<std::monostate>(input_source)) return "";
+				if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
+				if (std::holds_alternative<std::span<const char*>>(input_source)) return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
+				if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source)[current_index];
+				return "";
+			}();
+
+			std::string_view full_input = current;
+
+			if (current_prefix_type == PrefixType::ERROR) {
+				// Identify the prefix:
+				// The prefix being used is the longest one that matches the start of the current argument.
+				for (const auto& [prefix, type] : prefixes) {
+					// The prefixes array is sorted by length in descending order, so the first match will be the longest one.
+					if (current.starts_with(prefix)) {
+						current_prefix_type = type;
+						current_short_option_index = prefix.length();
+						break;
+					}
+				}
+			}
+			current.remove_prefix(current_short_option_index); // skip the parts we already parsed in the previous iteration of this cluster of short options
+
+			bool negated = is_negated_prefix(current_prefix_type);
+
+			if (is_short_prefix(current_prefix_type)) {
+				if (current.empty()) {
+					// This is a short option prefix with no option following it, which is invalid.
+					nextArg();
+					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+				}
+				char c = current[0];
+				// binary search for the short option in the sorted array of short options
+				auto it = std::lower_bound(short_opts.begin(), short_opts.end(), c, [](const auto& pair, char ch) { return pair.first < ch; });
+				if (it == short_opts.end() || it->first != c) {
+					// Unrecognized short option
+					nextArg();
+					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+				}
+				// Recognized short option
+				auto shortOpt = it->first;
+				std::string_view received = current.substr(0, 1); // The short option character
+				ArgumentRequirement arg_req = it->second;
+				switch (arg_req) {
+					case ArgumentRequirement::NoArgument:
+						if (current_short_option_index + 1 < full_input.length()) {
+							// There are more short options in this cluster, so we need to continue parsing them in the next iteration
+							current_short_option_index++;
+						} else {
+							// This was the last short option in the cluster, so we can move on to the next argument
+							nextArg();
+						}
+						return ParsedOption{shortOpt, received, negated};
+					case ArgumentRequirement::RequiredArgument:
+						// The argument is the rest of the current string, or the next argument if there is nothing left in the current string
+						if (current_short_option_index + 1 < full_input.length()) {
+							// The argument is the rest of the current string
+							std::string_view arg = current.substr(1);
+							nextArg();
+							return ParsedOption{shortOpt, received, negated, arg};
+						} else {
+							// The argument is the next argument, if there is one
+							nextArg();
+							if (current_index < max) {
+								std::string_view arg = [this]() -> std::string_view {
+									if (std::holds_alternative<std::monostate>(input_source)) return "";
+									if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
+									if (std::holds_alternative<std::span<const char*>>(input_source)) return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
+									if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source)[current_index];
+									return "";
+								}();
+								nextArg();
+								return ParsedOption{shortOpt, received, negated, arg};
+							} else {
+								// No more arguments available
+								return ParsedOption{Sentinel::MissingRequiredArgument, full_input, negated};
+							}
+						}
+					case ArgumentRequirement::OptionalArgument:
+						// The argument is the rest of the current string, and possibly empty.
+						// It CANNOT be the next argument, a) because that would be ambiguous, and b) that would be inconsistent with getopt_long.
+						std::string_view arg = current.substr(1);
+						nextArg();
+						return ParsedOption{shortOpt, received, negated, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg}};
+				}
+			} else if (is_long_prefix(current_prefix_type)) {
+				
+			}
+			nextArg();
+			return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+		}
+	private:
+		enum class PrefixType : std::uint8_t {
+			ERROR = 0b000,
+			SHORT = 0b001,
+			LONG = 0b010,
+			NEGATED_SHORT = 0b101,
+			NEGATED_LONG = 0b110,
+		};
+		static constexpr bool is_short_prefix(PrefixType t) { return static_cast<std::uint8_t>(t) & 0b001; }
+		static constexpr bool is_long_prefix(PrefixType t) { return static_cast<std::uint8_t>(t) & 0b010; }
+		static constexpr bool is_negated_prefix(PrefixType t) { return static_cast<std::uint8_t>(t) & 0b100; }
+
+		using InputSource = std::variant<
+			std::pair<int, char**>,
+			std::span<const char*>,
+			std::span<const std::string_view>,
+			std::monostate
+		>;
+		InputSource input_source = std::monostate{};
+		std::size_t current_index = 0;
+		std::size_t current_short_option_index = 0; // For iterating through clusters of short options
+		PrefixType current_prefix_type = PrefixType::ERROR;
+
+		void clearState() {
+			current_index = 0;
+			current_short_option_index = 0;
+			current_prefix_type = PrefixType::ERROR;
+		}
+		void nextArg() {
+			current_index++;
+			current_short_option_index = 0;
+			current_prefix_type = PrefixType::ERROR;
+		}
+
+		static constexpr std::size_t N = sizeof...(Options);
+		using OptionArray = std::array<OptionView, N>;
+
+		static constexpr OptionArray options = []() consteval {
+			OptionArray arr{};
+			std::size_t index = 0;
+			((arr[index++] = OptionView{Options}), ...);
+			return arr;
+		}();
+
+		static_assert([]() constexpr {
+			for (std::size_t i = 0; i < N; i++) {
+				for (std::size_t j = i + 1; j < N; j++) {
+					if (options[i].shortOption == options[j].shortOption) return false;
+					if (!options[i].longOption.empty() && options[i].longOption == options[j].longOption) return false;
+				}
+			}
+			return true;
+		}(), "Duplicate option strings found in the provided options. Each option must have unique short and long option strings.");
+
+		static constexpr std::size_t number_of_short_options = []() consteval {
+			std::size_t count = 0;
+			for (const auto& opt : options) {
+				if (opt.canBeParsedByShortOption()) count++;
+			}
+			return count;
+		}();
+
+		static constexpr std::size_t number_of_long_options = []() consteval {
+			std::size_t count = 0;
+			for (const auto& opt : options) {
+				if (opt.canBeParsedByLongOption()) count++;
+			}
+			return count;
+		}();
+
+		static constexpr std::array<std::pair<char, ArgumentRequirement>, number_of_short_options> short_opts = []() consteval {
+			std::array<std::pair<char, ArgumentRequirement>, number_of_short_options> arr{};
+			std::size_t index = 0;
+			for (const auto& opt : options) {
+				if (opt.canBeParsedByShortOption()) {
+					arr[index++] = {static_cast<char>(opt.shortOption), opt.argRequirement};
+				}
+			}
+			std::sort(arr.begin(), arr.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+			return arr;
+		}();
+
+		static constexpr std::array<std::pair<std::string_view, ArgumentRequirement>, number_of_long_options> long_opts = []() consteval {
+			std::array<std::pair<std::string_view, ArgumentRequirement>, number_of_long_options> arr{};
+			std::size_t index = 0;
+			for (const auto& opt : options) {
+				if (opt.canBeParsedByLongOption()) {
+					arr[index++] = {opt.longOption, opt.argRequirement};
+				}
+			}
+			std::sort(arr.begin(), arr.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+			return arr;
+		}();
+
+		static constexpr std::size_t number_of_prefixes = config.negated_options_enabled ? 4 : 2;
+
+		static constexpr std::array<std::pair<std::string_view, PrefixType>, number_of_prefixes> prefixes = []() consteval {
+			std::array<std::pair<std::string_view, PrefixType>, number_of_prefixes> arr{};
+			arr[0] = {config.short_option_prefix.view(), PrefixType::SHORT};
+			arr[1] = {config.long_option_prefix.view(), PrefixType::LONG};
+			if constexpr (config.negated_options_enabled) {
+				arr[2] = {config.negated_short_option_prefix.view(), PrefixType::NEGATED_SHORT};
+				arr[3] = {config.negated_long_option_prefix.view(), PrefixType::NEGATED_LONG};
+			}
+			std::sort(arr.begin(), arr.end(), [](const auto& a, const auto& b) { return a.first.length() > b.first.length(); }); // Sort by length descending
+			return arr;
+		}();
+
+		// DFA helpers:
+		// Though these are not used for parsing, they're useful for constexpr verifying that the parser is unambiguous.
+		// They *could* be used for parsing, and would be much faster than the getopt-style parsing, but:
+		// 1. That would require removing the components which use heap allocations,
+		//    so that these could be constructed at compile-time and merely REFERENCED at runtime,
+		//    which is certainly possible but would be complex, and
+		// 2. ... Is CLI option parsing really "the bottleneck" for any application's performance?
+		//    Not that we should be OK with a slow parser, but surely "no slower than getopt" is fine, right?
+		// At any rate, we can leave that optimization to a future revision.
+
+		struct ShortOptDFA {
+			struct State {
+				enum class Kind : std::uint8_t {
+					MatchingPrefix,
+					Scanning,
+					AfterFlag,
+					AfterArgumentTaker,
+					Dead,
+				} kind = Kind::Dead;
+				std::size_t prefix_position = 0; // Only meaningful when kind == matchingprefix
+				friend bool operator==(const State&, const State&) = default;
+			};
+
+			std::string_view prefix;
+			std::vector<char> flags; // options taking no argument
+			std::vector<char> argument_takers; // options taking an argument
+
+			constexpr State start() const {
+				if (prefix.empty()) return State{State::Kind::Scanning};
+				return State{State::Kind::MatchingPrefix, 0};
+			}
+
+			constexpr bool isAccepting(const State& s) const {
+				return s.kind == State::Kind::AfterFlag || s.kind == State::Kind::AfterArgumentTaker;
+			}
+
+			constexpr bool isDead(const State& s) const {
+				return s.kind == State::Kind::Dead;
+			}
+
+			constexpr State step(const State& s, char c) const {
+				switch (s.kind) {
+					case State::Kind::Dead:
+					case State::Kind::AfterArgumentTaker:
+						return s; // absorb everything
+					case State::Kind::MatchingPrefix:
+						if (c != prefix[s.prefix_position]) return State{State::Kind::Dead};
+						if (s.prefix_position + 1 == prefix.size()) return State{State::Kind::Scanning};
+						return State{State::Kind::MatchingPrefix, s.prefix_position + 1};
+					case State::Kind::Scanning:
+					case State::Kind::AfterFlag:
+						if (std::ranges::contains(argument_takers, c)) return State{State::Kind::AfterArgumentTaker};
+						if (std::ranges::contains(flags, c)) return State{State::Kind::AfterFlag};
+						return State{State::Kind::Dead};
+				}
+				return State{State::Kind::Dead}; // Probably needlessly defensive
+			}
+		};
+
+		struct LongOptTrie {
+			using NodeIndex = std::size_t;
+			struct Node {
+				std::vector<std::pair<char, NodeIndex>> children;
+				bool is_complete_option = false; // "--name" itself matches
+				bool accepts_any_suffix = false; // "--name=" + anything matches
+			};
+
+			using State = NodeIndex; // Yes, there are as many states as there are nodes in the trie.
+			static constexpr State kDead = static_cast<State>(-1);
+
+			std::vector<Node> nodes{1}; // root = node 0
+
+			constexpr State start() const { return 0; }
+
+			constexpr bool isAccepting(State s) const {
+				if (s == kDead) return false;
+				return nodes[s].is_complete_option || nodes[s].accepts_any_suffix;
+			}
+
+			constexpr bool isDead(State s) const { return s == kDead; }
+
+			constexpr State step(State s, char c) const {
+				if (s == kDead) return kDead;
+				if (nodes[s].accepts_any_suffix) return s; // absorb
+				auto it = std::ranges::find_if(nodes[s].children, [c](const auto& pair) { return pair.first == c; });
+				if (it != nodes[s].children.end()) return it->second;
+				return kDead;
+			}
+
+			constexpr NodeIndex findOrCreateNodeFor(std::string_view path) {
+				NodeIndex current = 0;
+				for (char c : path) {
+					//auto it = nodes[current].children.find_if([c](const auto& pair) { return pair.first == c; });
+					auto it = std::ranges::find_if(nodes[current].children, [c](const auto& pair) { return pair.first == c; });
+					if (it != nodes[current].children.end()) {
+						current = it->second;
+						continue;
+					}
+					NodeIndex newly_created = nodes.size();
+					nodes.emplace_back();
+					nodes[current].children.emplace_back(c, newly_created);
+					current = newly_created;
+				}
+				return current;
+			}
+
+			constexpr void registerOption(
+				std::string_view prefix, std::string_view name, bool takes_argument
+			) {
+				std::string full_option;
+				full_option.reserve(prefix.size() + name.size() + 1); // +1 for '=' if takes_argument
+				for (char c : prefix) full_option += c;
+				for (char c : name) full_option += c;
+				// The above absurd construction is to accommodate clang/llvm,
+				// which for some reason declares that the std::string constructor from std::string_view is not constexpr, even though it is.
+				// Oddly enough, it has no problem with constructing a std::string by iterating over the same std::string_view. Fine.
+				// Incidentally, libstdc++'s implementation has no such problem.
+				auto idx = findOrCreateNodeFor(full_option);
+				nodes[idx].is_complete_option = true;
+				if (takes_argument) {
+					full_option += "=";
+					auto eq_idx = findOrCreateNodeFor(full_option);
+					nodes[eq_idx].accepts_any_suffix = true;
+				}
+			}
+		};
+
+		template <class MachineA, class MachineB>
+		static constexpr bool some_token_is_accepted_by_both(
+			const MachineA& a, const MachineB& b,
+			const std::string& alphabet
+		) {
+			using StateA = typename MachineA::State;
+			using StateB = typename MachineB::State;
+			using Pair   = std::pair<StateA, StateB>;
+
+			std::vector<Pair> visited;
+			std::vector<Pair> frontier; // used as a queue
+
+			Pair start{a.start(), b.start()};
+			visited.push_back(start);
+			frontier.push_back(start);
+
+			while (!frontier.empty()) {
+				Pair current = frontier.front();
+				frontier.erase(frontier.begin());
+
+				if (a.isAccepting(current.first) && b.isAccepting(current.second)) return true; // some token is in both languages
+
+				for (char c : alphabet) {
+					StateA next_a = a.step(current.first, c);
+					if (a.isDead(next_a)) continue;
+					StateB next_b = b.step(current.second, c);
+					if (b.isDead(next_b)) continue;
+					Pair next{next_a, next_b};
+					if (!std::ranges::contains(visited, next)) {
+						visited.push_back(next);
+						frontier.push_back(next);
+					}
+				}
+			}
+			return false;
+		}
+
+		static constexpr bool verify_no_ambiguity() {
+			std::vector<ShortOptDFA> short_machines;
+			std::vector<LongOptTrie> long_machines;
+
+			auto build_short = [&](std::string_view prefix) {
+				ShortOptDFA m;
+				m.prefix = prefix;
+				for (const auto& opt : options) {
+					if (!opt.canBeParsedByShortOption()) continue;
+					bool takes_arg = opt.argRequirement != ArgumentRequirement::NoArgument;
+					(takes_arg ? m.argument_takers : m.flags).push_back(opt.shortOption);
+				}
+				short_machines.push_back(m);
+			};
+
+			auto build_long = [&](std::string_view prefix) {
+				LongOptTrie m;
+				for (const auto& opt : options) {
+					if (!opt.canBeParsedByLongOption()) continue;
+					bool takes_arg = opt.argRequirement != ArgumentRequirement::NoArgument;
+					m.registerOption(prefix, opt.longOption, takes_arg);
+				}
+				long_machines.push_back(m);
+			};
+
+			build_short(config.short_option_prefix.view());
+			build_long(config.long_option_prefix.view());
+			if constexpr (config.negated_options_enabled) {
+				build_short(config.negated_short_option_prefix.view());
+				build_long(config.negated_long_option_prefix.view());
+			}
+
+			// Alphabet: every character that drives a non-dead transition
+			std::string alphabet;
+			auto add_char = [&alphabet](char c) {
+				if (!std::ranges::contains(alphabet, c)) alphabet.push_back(c);
+			};
+			for (char c : config.short_option_prefix.view()) add_char(c);
+			for (char c : config.long_option_prefix.view()) add_char(c);
+			if constexpr (config.negated_options_enabled) {
+				for (char c : config.negated_short_option_prefix.view()) add_char(c);
+				for (char c : config.negated_long_option_prefix.view()) add_char(c);
+			}
+			for (const auto& opt : options) {
+				if (opt.canBeParsedByShortOption()) add_char(opt.shortOption);
+				if (opt.canBeParsedByLongOption()) {
+					for (char c : opt.longOption) add_char(c);
+					if (opt.argRequirement != ArgumentRequirement::NoArgument) add_char('=');
+				}
+			}
+
+			// Check for ambiguity between every pair of machines
+			for (const auto& s : short_machines) {
+				for (const auto& l : long_machines) {
+					if (some_token_is_accepted_by_both(s, l, alphabet)) return false;
+				}
+			}
+
+			for (std::size_t i = 0; i < short_machines.size(); ++i) {
+				for (std::size_t j = i + 1; j < short_machines.size(); ++j) {
+					if (some_token_is_accepted_by_both(short_machines[i], short_machines[j], alphabet)) return false;
+				}
+			}
+
+			for (std::size_t i = 0; i < long_machines.size(); ++i) {
+				for (std::size_t j = i + 1; j < long_machines.size(); ++j) {
+					if (some_token_is_accepted_by_both(long_machines[i], long_machines[j], alphabet)) return false;
+				}
+			}
+
+			return true;
+		}
+
+		static_assert(verify_no_ambiguity(), "Ambiguous option definitions detected. Some options can be parsed in multiple ways.");
+		// TODO(@rail5): C++26 allows dynamic messages in static_assert
+		// upgrading to C++26 would allow us to print exactly what the ambiguity is.
+};
+
+} // namespace XGetOpt
