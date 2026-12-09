@@ -274,6 +274,12 @@ struct OptionView {
 				continue;
 			}
 			std::size_t remainingSpace = maxWidth - currentColumn;
+			if (remainingSpace == 0) {
+				lines.push_back(currentLine);
+				currentLine.clear();
+				currentColumn = startColumn;
+				remainingSpace = maxWidth - currentColumn;
+			}
 			if (word.length() > lineLength) {
 				std::size_t cutPosition = remainingSpace - 1;
 				if (word[cutPosition - 1] == '-') cutPosition--; // If it's not already a hyphen, we need to cut one further back so we can add a hyphen at the end of the line.
@@ -318,7 +324,7 @@ class ParsedOption {
 	public:
 		ParsedOption() = delete;
 		ParsedOption(int shortOpt, std::string_view receivedOpt, bool negated, std::optional<std::string_view> arg = std::nullopt)
-			: shortOption(shortOpt), receivedOption(receivedOpt), negated(negated), argument(arg) {}
+			: shortOption(shortOpt), receivedOption(receivedOpt), argument(arg), negated(negated) {}
 
 		int getShortOption() const { return shortOption; }
 		std::string_view getParsedOptionString() const { return receivedOption; }
