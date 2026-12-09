@@ -554,6 +554,10 @@ class OptionParser {
 							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, std::nullopt};
 						}
 				}
+			} else {
+				// Non-option argument
+				nextArg();
+				return ParsedOption{Sentinel::NonOptionArgument, {}, negated, full_input};
 			}
 			nextArg();
 			throw std::logic_error("Unreachable code reached in OptionParser::next(). This indicates a bug in the parser implementation.");
