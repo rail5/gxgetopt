@@ -1,6 +1,6 @@
 # GXGetOpt
 
-**G**eneralized e**X**tended getopt: a generalized form of [XGetOpt](https://github.com/rail5/xgetopt).
+**G**eneralized e**X**tended getopt
 
 See the Design section for an explanation of what is meant by "generalized."
 
