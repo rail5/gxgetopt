@@ -396,6 +396,17 @@ class OptionParser {
 			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
 
 			std::string_view current = fetchCurrentArg();
+
+			if (current == "--") {
+				// After the "end-of-options" marker, all remaining arguments are treated as non-option arguments,
+				// regardless of whether they start with a prefix or not. This is consistent with the behavior of getopt_long,
+				// except that we return these non-option arguments as ParsedOption objects in the parsing loop,
+				// rather than leaving them unprocessed in argv for the user to handle themselves.
+				nextArg();
+				force_nonoption_arg_parse = true;
+				current = fetchCurrentArg();
+			}
+
 			std::string_view full_input = current;
 
 			if (current_prefix_type == PrefixType::ERROR) {
@@ -420,7 +431,7 @@ class OptionParser {
 				return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
 			}
 
-			if (is_short_prefix(current_prefix_type)) {
+			if (is_short_prefix(current_prefix_type) && !force_nonoption_arg_parse) {
 				char c = current[0];
 				// binary search for the short option in the sorted array of short options
 				auto it = std::lower_bound(short_opts.begin(), short_opts.end(), c, [](const auto& pair, char ch) { return pair.first < ch; });
@@ -469,7 +480,7 @@ class OptionParser {
 						nextArg();
 						return ParsedOption{shortOpt, received, negated, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg}};
 				}
-			} else if (is_long_prefix(current_prefix_type)) {
+			} else if (is_long_prefix(current_prefix_type) && !force_nonoption_arg_parse) {
 				// To replicate getopt_long's "abbreviated" behavior
 				// (Long options may be abbreviated so long as they're unambiguous)
 				// Firstly, the list of long-options has been pre-sorted.
@@ -544,10 +555,10 @@ class OptionParser {
 						}
 					case ArgumentRequirement::OptionalArgument:
 						if (current.size() > to_scan.size() && current[to_scan.size()] == '=') {
-							// The argument is the rest of the current string after the '='
+							// The argument is the rest of the current string after the '=' (possibly empty)
 							std::string_view arg = current.substr(to_scan.size() + 1);
 							nextArg();
-							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg}};
+							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, arg};
 						} else {
 							// There is no argument, and it cannot be the next argument, so we just return the option with no argument.
 							nextArg();
@@ -585,6 +596,7 @@ class OptionParser {
 		std::size_t current_index = 0;
 		std::size_t current_short_option_index = 0; // For iterating through clusters of short options
 		PrefixType current_prefix_type = PrefixType::ERROR;
+		bool force_nonoption_arg_parse = false;
 
 		void calculateMaxIndex() {
 			if (std::holds_alternative<std::pair<int, char**>>(input_source)) {
@@ -614,6 +626,7 @@ class OptionParser {
 		void clearState() {
 			current_index = 0;
 			max_index = 0;
+			force_nonoption_arg_parse = false;
 			current_short_option_index = 0;
 			current_prefix_type = PrefixType::ERROR;
 		}
