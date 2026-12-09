@@ -313,12 +313,13 @@ class OptionParser {
 
 			bool negated = is_negated_prefix(current_prefix_type);
 
+			if (current.empty()) {
+				// This is an option prefix with no option following it, which is invalid.
+				nextArg();
+				return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+			}
+
 			if (is_short_prefix(current_prefix_type)) {
-				if (current.empty()) {
-					// This is a short option prefix with no option following it, which is invalid.
-					nextArg();
-					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
-				}
 				char c = current[0];
 				// binary search for the short option in the sorted array of short options
 				auto it = std::lower_bound(short_opts.begin(), short_opts.end(), c, [](const auto& pair, char ch) { return pair.first < ch; });
@@ -330,7 +331,7 @@ class OptionParser {
 				// Recognized short option
 				auto shortOpt = it->first;
 				std::string_view received = current.substr(0, 1); // The short option character
-				ArgumentRequirement arg_req = it->second;
+				ArgumentRequirement arg_req = it->second->argRequirement;
 				switch (arg_req) {
 					case ArgumentRequirement::NoArgument:
 						if (current_short_option_index + 1 < full_input.length()) {
@@ -374,10 +375,99 @@ class OptionParser {
 						return ParsedOption{shortOpt, received, negated, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg}};
 				}
 			} else if (is_long_prefix(current_prefix_type)) {
-				
+				// To replicate getopt_long's "abbreviated" behavior
+				// (Long options may be abbreviated so long as they're unambiguous)
+				// Firstly, the list of long-options has been pre-sorted.
+				// 1. Set std::span scannable_opts = the list of long options
+				// 2. Set string_view to_scan = empty
+				// 3. Iterate over each character in the user input string
+				//    3a. If character is '=', skip to 4.
+				//    3b. Set to_scan += character
+				//    3c. Find the lowest index in scannable_opts which starts with to_scan
+				//        This can be done with a binary search
+				//        If none found, return UnrecognizedOption
+				//    3d. Trim scannable_opts to [found index, end]
+				// 4. If to_scan or scannable_opts is empty, return UnrecognizedOption
+				// 5. If scannable_opts[1] also starts with to_scan, return UnrecognizedOption (ambiguous)
+				//    (At this point, scannable_opts[0] is guaranteed to start with to_scan, so we don't need to check that)
+
+				std::span<const std::pair<std::string_view, const OptionView*>> scannable_opts(long_opts.data(), long_opts.size());
+				// a string_view is a pointer and a size.
+				// we'll set the pointer to the start of `current`, and we'll increment the size as we scan through the characters.
+				// this is the '+=' operation without allocations.
+				std::string_view to_scan = current.substr(0, 0);
+				for (char c : current) {
+					if (c == '=') break;
+					to_scan = std::string_view(to_scan.data(), to_scan.size() + 1);
+					auto it = std::lower_bound(scannable_opts.begin(), scannable_opts.end(), to_scan, [](const auto& pair, std::string_view sv) { return pair.first < sv; });
+					if (it == scannable_opts.end() || !it->first.starts_with(to_scan)) {
+						// Unrecognized long option
+						nextArg();
+						return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+					}
+					scannable_opts = std::span<const std::pair<std::string_view, const OptionView*>>(it, scannable_opts.end());
+				}
+				if (to_scan.empty() || scannable_opts.empty()) {
+					// Unrecognized long option
+					nextArg();
+					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+				}
+				if (scannable_opts.size() > 1 && scannable_opts[1].first.starts_with(to_scan)) {
+					// Ambiguous long option
+					nextArg();
+					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+				}
+
+				// Now we know exactly which option was specified, and we can parse its argument (if any) according to its ArgumentRequirement.
+				ArgumentRequirement arg_req = scannable_opts[0].second->argRequirement;
+				switch (arg_req) {
+					case ArgumentRequirement::NoArgument:
+						if (!current.substr(to_scan.size()).empty()) {
+							// There is extra stuff after the long option, which is invalid.
+							nextArg();
+							return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+						}
+						nextArg();
+						return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated};
+					case ArgumentRequirement::RequiredArgument:
+						if (current.size() > to_scan.size() && current[to_scan.size()] == '=') {
+							// The argument is the rest of the current string after the '='
+							std::string_view arg = current.substr(to_scan.size() + 1);
+							nextArg();
+							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, arg};
+						} else {
+							// The argument is the next argument, if there is one
+							nextArg();
+							if (current_index < max) {
+								std::string_view arg = [this]() -> std::string_view {
+									if (std::holds_alternative<std::monostate>(input_source)) return "";
+									if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
+									if (std::holds_alternative<std::span<const char*>>(input_source)) return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
+									if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source)[current_index];
+									return "";
+								}();
+								nextArg();
+								return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, arg};
+							} else {
+								// No more arguments available
+								return ParsedOption{Sentinel::MissingRequiredArgument, full_input, negated};
+							}
+						}
+					case ArgumentRequirement::OptionalArgument:
+						if (current.size() > to_scan.size() && current[to_scan.size()] == '=') {
+							// The argument is the rest of the current string after the '='
+							std::string_view arg = current.substr(to_scan.size() + 1);
+							nextArg();
+							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg}};
+						} else {
+							// There is no argument, and it cannot be the next argument, so we just return the option with no argument.
+							nextArg();
+							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, std::nullopt};
+						}
+				}
 			}
 			nextArg();
-			return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+			throw std::logic_error("Unreachable code reached in OptionParser::next(). This indicates a bug in the parser implementation.");
 		}
 	private:
 		enum class PrefixType : std::uint8_t {
@@ -449,24 +539,24 @@ class OptionParser {
 			return count;
 		}();
 
-		static constexpr std::array<std::pair<char, ArgumentRequirement>, number_of_short_options> short_opts = []() consteval {
-			std::array<std::pair<char, ArgumentRequirement>, number_of_short_options> arr{};
+		static constexpr std::array<std::pair<char, const OptionView*>, number_of_short_options> short_opts = []() consteval {
+			std::array<std::pair<char, const OptionView*>, number_of_short_options> arr{};
 			std::size_t index = 0;
 			for (const auto& opt : options) {
 				if (opt.canBeParsedByShortOption()) {
-					arr[index++] = {static_cast<char>(opt.shortOption), opt.argRequirement};
+					arr[index++] = {static_cast<char>(opt.shortOption), &opt};
 				}
 			}
 			std::sort(arr.begin(), arr.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 			return arr;
 		}();
 
-		static constexpr std::array<std::pair<std::string_view, ArgumentRequirement>, number_of_long_options> long_opts = []() consteval {
-			std::array<std::pair<std::string_view, ArgumentRequirement>, number_of_long_options> arr{};
+		static constexpr std::array<std::pair<std::string_view, const OptionView*>, number_of_long_options> long_opts = []() consteval {
+			std::array<std::pair<std::string_view, const OptionView*>, number_of_long_options> arr{};
 			std::size_t index = 0;
 			for (const auto& opt : options) {
 				if (opt.canBeParsedByLongOption()) {
-					arr[index++] = {opt.longOption, opt.argRequirement};
+					arr[index++] = {opt.longOption, &opt};
 				}
 			}
 			std::sort(arr.begin(), arr.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
