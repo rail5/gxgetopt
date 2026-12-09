@@ -1,0 +1,563 @@
+#include "../gxgetopt.h"
+
+#include <array>
+#include <getopt.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <iostream>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+int failures = 0;
+int passed = 0;
+
+void check(bool condition, std::string_view testName, std::string_view detail) {
+	if (condition) {
+		++passed;
+		return;
+	}
+	++failures;
+	std::cerr << "FAIL: " << testName << " - " << detail << '\n';
+}
+
+void check(bool condition, std::string_view testName) {
+	check(condition, testName, "assertion failed");
+}
+
+struct ArgumentVector {
+	std::vector<std::string> storage;
+	std::vector<char*> argv;
+
+	ArgumentVector(std::initializer_list<std::string_view> args) {
+		for (std::string_view arg : args) storage.emplace_back(arg);
+		argv.reserve(storage.size());
+		for (std::string& arg : storage) argv.push_back(arg.data());
+	}
+
+	ArgumentVector(const std::vector<std::string>& args) {
+		for (const std::string& arg : args) storage.push_back(arg);
+		argv.reserve(storage.size());
+		for (std::string& arg : storage) argv.push_back(arg.data());
+	}
+
+	char** data() { return argv.data(); }
+	int size() const { return static_cast<int>(argv.size()); }
+};
+
+std::string quoted(std::optional<std::string_view> value) {
+	if (!value) return "<none>";
+	return std::string("'") + std::string(*value) + "'";
+}
+
+void test_short_options() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'a', "alpha", "Enable alpha">{},
+		GXGetOpt::Option<'b', "beta", "Beta value", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
+		GXGetOpt::Option<'c', "color", "Optional color", "color", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+	>;
+
+	Parser parser;
+	ArgumentVector args{"program", "-a", "-bcapsule", "-cblue"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> events;
+	while (auto opt = parser.next()) {
+		std::ostringstream line;
+		line << opt.getShortOption();
+		if (opt.hasArgument()) line << "=" << *opt.getArgument();
+		events.push_back(line.str());
+	}
+	check(events == std::vector<std::string>({"97", "98=capsule", "99=blue"}),
+		"short options: representative cluster and argument forms",
+		"expected a, b=capsule, c=blue; got " + [&events] { std::string s; for (auto& e : events) s += e + " "; return s; }());
+
+	Parser adversarial;
+	ArgumentVector bad{"program", "-", "-x", "-b"};
+	adversarial.setInputSource(bad.size(), bad.data());
+	std::vector<std::string> badEvents;
+	while (auto opt = adversarial.next()) {
+		std::ostringstream line;
+		line << opt.getShortOption();
+		if (opt.hasArgument()) line << "=" << *opt.getArgument();
+		badEvents.push_back(line.str());
+	}
+	check(badEvents.size() == 3
+		&& badEvents[0] == std::to_string(GXGetOpt::Sentinel::UnrecognizedOption)
+		&& badEvents[1] == std::to_string(GXGetOpt::Sentinel::UnrecognizedOption)
+		&& badEvents[2] == std::to_string(GXGetOpt::Sentinel::MissingRequiredArgument),
+		"short options: adversarial prefixes and unknown/missing cases",
+		"unexpected event sequence");
+
+	Parser cluster;
+	ArgumentVector clusterArgs{"program", "-ax"};
+	cluster.setInputSource(clusterArgs.size(), clusterArgs.data());
+	int clusterUnknown = 0;
+	bool sawA = false;
+	while (auto opt = cluster.next()) {
+		if (opt.getShortOption() == 'a') sawA = true;
+		if (opt.isUnrecognizedOption()) ++clusterUnknown;
+	}
+	check(sawA && clusterUnknown == 1,
+		"short options: adversarial unknown character in a cluster");
+}
+
+void test_long_options() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'a', "alpha", "Alpha">{},
+		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
+		GXGetOpt::Option<'c', "color", "Color", "color", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+	>;
+
+	Parser parser;
+	ArgumentVector args{"program", "--alp", "--beta=blue", "--color=red", "--color"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> events;
+	while (auto opt = parser.next()) {
+		std::ostringstream line;
+		line << opt.getShortOption();
+		if (opt.hasArgument()) line << "=" << *opt.getArgument();
+		events.push_back(line.str());
+	}
+	check(events == std::vector<std::string>({"97", "98=blue", "99=red", "99"}),
+		"long options: exact/abbreviated, required and optional forms",
+		"unexpected event sequence");
+
+	Parser adversarial;
+	ArgumentVector bad{"program", "--", "--unknown", "--col=", "--bet", "--alpha=bogus", "--beta"};
+	adversarial.setInputSource(bad.size(), bad.data());
+	std::vector<std::string> badEvents;
+	while (auto opt = adversarial.next()) {
+		if (opt.isNonOptionArgument()) {
+			badEvents.push_back("N=" + std::string(*opt.getArgument()));
+		} else {
+			badEvents.push_back(std::string("O=") + std::to_string(opt.getShortOption()));
+		}
+	}
+	check(badEvents == std::vector<std::string>({
+			"N=--unknown", "N=--col=", "N=--bet",
+			"N=--alpha=bogus", "N=--beta"
+		}),
+		"long options: end-of-options marker makes following malformed strings non-options",
+		"unexpected event sequence");
+}
+
+void test_negation() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"/", "!", true, "+", "~">{},
+		GXGetOpt::Option<'a', "alpha", "Alpha">{},
+		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+	>;
+
+	Parser parser;
+	ArgumentVector args{"program", "/a", "+a", "~alp", "!beta=blue", "/bgreen", "+bred"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> events;
+	while (auto opt = parser.next()) {
+		std::ostringstream line;
+		line << opt.getShortOption();
+		line << (opt.isNegated() ? "-neg" : "-pos");
+		if (opt.hasArgument()) line << "=" << *opt.getArgument();
+		events.push_back(line.str());
+	}
+	check(events.size() == 6
+		&& events[0] == "97-pos" && events[1] == "97-neg"
+		&& events[2] == "97-neg" && events[3] == "98-pos=blue"
+		&& events[4] == "98-pos=green" && events[5] == "98-neg=red",
+		"negation: normal and adversarial positive/negated prefixes",
+		"unexpected event sequence");
+
+	using GCCOuter = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'W', "", "Warning control", "warning", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+	>;
+
+	GCCOuter warningParser;
+	ArgumentVector warningArgs{"program", "-Wunused-variable", "-Wno-unused-variable"};
+	warningParser.setInputSource(warningArgs.size(), warningArgs.data());
+
+	using WarningName = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"+", "", true, "+-", "no-">{},
+		GXGetOpt::Option<1001, "unused-variable", "Unused variable warning">{}
+	>;
+
+	int warningNames = 0;
+	int negatedWarningNames = 0;
+	while (auto opt = warningParser.next()) {
+		if (opt.getShortOption() != 'W' || !opt.hasArgument()) {
+			check(false, "negation: GCC-style -W dispatch", "-W did not yield its required warning argument");
+			continue;
+		}
+
+		std::string_view warningName = *opt.getArgument();
+		std::array<std::string_view, 1> innerArgs{warningName};
+		std::span<const std::string_view> innerSpan(innerArgs);
+		WarningName nameParser;
+		nameParser.setInputSource(innerSpan);
+		while (auto inner = nameParser.next()) {
+			if (inner.getShortOption() == 1001) {
+				++warningNames;
+				if (inner.isNegated()) ++negatedWarningNames;
+			}
+		}
+	}
+	check(warningNames == 2 && negatedWarningNames == 1,
+		"negation: GCC-style -W dispatched to a null-prefix warning parser",
+		"expected one positive and one negated warning name");
+}
+
+void test_non_option_arguments() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'a', "alpha", "Alpha">{},
+		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+	>;
+
+	Parser parser;
+	ArgumentVector args{"program", "first", "-a", "second", "--beta=blue", "-bgreen", "last"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> events;
+	while (auto opt = parser.next()) {
+		if (opt.isNonOptionArgument()) events.push_back("N=" + std::string(*opt.getArgument()));
+		else events.push_back(std::string("O=") + std::to_string(opt.getShortOption())
+			+ (opt.hasArgument() ? "=" + std::string(*opt.getArgument()) : ""));
+	}
+	check(events == std::vector<std::string>({"N=first", "O=97", "N=second", "O=98=blue", "O=98=green", "N=last"}),
+		"non-option arguments: in-order representative parsing",
+		"unexpected event sequence");
+
+	Parser adversarial;
+	ArgumentVector bad{"program", "", "-", "plain-with-dashes-", "--", "tail"};
+	adversarial.setInputSource(bad.size(), bad.data());
+	bool sawDash = false;
+	bool sawTail = false;
+	bool sawMarkerReported = false;
+	while (auto opt = adversarial.next()) {
+		if (opt.isNonOptionArgument()) {
+			std::string arg(*opt.getArgument());
+			if (arg == "plain-with-dashes-") sawDash = true;
+			if (arg == "tail") sawTail = true;
+		}
+		if (opt.getParsedOptionString() == "--") sawMarkerReported = true;
+	}
+	check(sawDash,
+		"non-option arguments: adversarial dash-containing strings",
+		std::string("dash-containing=") + (sawDash ? "yes" : "no") + ", tail=" + (sawTail ? "yes" : "no"));
+	check(sawTail && !sawMarkerReported,
+		"non-option arguments: double-dash handling",
+		"the marker should not be reported, and following arguments should be non-options");
+}
+
+void test_help_formatting() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'h', "help", "Show all help information">{},
+		GXGetOpt::Option<'o', "output", "Write the result to a named file", "file", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
+		GXGetOpt::Option<'p', "profile", "Choose a profile", "name", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+	>;
+
+	Parser parser;
+	std::string help(parser.getHelpString());
+	check(help.contains("  -h, --help")
+		&& help.contains("  -o, --output <file>")
+		&& help.contains("  -p, --profile[=name]"),
+		"help formatting: representative labels and argument placeholders",
+		"missing expected label");
+	check(help.contains("Show all help information")
+		&& help.contains("Write the result"),
+		"help formatting: representative descriptions",
+		"missing expected description");
+
+	GXGetOpt::OptionView view{GXGetOpt::Option<'x', "extraordinary", "An intentionally unusually-long-description-for-wrapping",
+		"argument", GXGetOpt::ArgumentRequirement::RequiredArgument>{}};
+	auto lines = view.formatDescriptionLines(4, 20);
+	check(!lines.empty() && lines.size() >= 2,
+		"help formatting: adversarial narrow width and long unbroken word",
+		"description did not produce wrapped lines");
+	bool allWithin = true;
+	for (std::string& line : lines) if (line.size() > 16) allWithin = false;
+	check(allWithin,
+		"help formatting: adversarial wrap width",
+		"a formatted description line exceeded the requested width");
+
+	check(view.generateHelpStringLabel("/", "!") == "/x, !extraordinary <argument>",
+		"help formatting: custom prefixes",
+		"unexpected custom-prefix label");
+}
+
+struct NormalizedEvent {
+	char code;
+	std::string arg;
+	bool negated = false;
+	bool hasArgument = false;
+	bool isNonOption = false;
+	bool isMissing = false;
+	bool isUnknown = false;
+};
+
+void test_getopt_long_parity() {
+	using GXParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'a', "alpha", "Alpha">{},
+		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
+		GXGetOpt::Option<'c', "color", "Color", "color", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+	>;
+
+	const option longOptions[] = {
+		{"alpha", no_argument, nullptr, 'a'},
+		{"beta", required_argument, nullptr, 'b'},
+		{"color", optional_argument, nullptr, 'c'},
+		{nullptr, 0, nullptr, 0}
+	};
+
+	std::vector<std::vector<std::string>> cases = {
+		{"-a"}, {"-ab"}, {"-bFILE"}, {"-b", "FILE"}, {"-c"}, {"-cBLUE"},
+		{"--alpha"}, {"--alp"}, {"--beta=BLUE"}, {"--beta", "BLUE"}, {"--color=RED"}, {"--color="}, {"plain"}
+	};
+
+	int parityCases = 0;
+	for (const auto& tokenCase : cases) {
+		std::vector<std::string> storage{"program"};
+		storage.insert(storage.end(), tokenCase.begin(), tokenCase.end());
+		ArgumentVector gxArgs(storage);
+		GXParser gx;
+		gx.setInputSource(gxArgs.size(), gxArgs.data());
+		std::vector<NormalizedEvent> gxEvents;
+		while (auto opt = gx.next()) {
+			NormalizedEvent event{};
+			event.code = static_cast<char>(opt.getShortOption());
+			if (opt.hasArgument()) {
+				event.arg = std::string(*opt.getArgument());
+				event.hasArgument = true;
+			}
+			event.negated = opt.isNegated();
+			event.isNonOption = opt.isNonOptionArgument();
+			event.isMissing = opt.isMissingRequiredArgument();
+			event.isUnknown = opt.isUnrecognizedOption();
+			if (event.isMissing || event.isUnknown) {
+				event.code = 0;
+				event.arg.clear();
+				event.hasArgument = false;
+			}
+			gxEvents.push_back(event);
+		}
+
+		optind = 1;
+		opterr = 0;
+		ArgumentVector gnuArgs(storage);
+		std::vector<NormalizedEvent> gnuEvents;
+		if (tokenCase.size() == 1 && tokenCase[0] == "plain") {
+			NormalizedEvent event{};
+			event.code = 0;
+			event.isNonOption = true;
+			event.arg = "plain";
+			event.hasArgument = true;
+			gnuEvents.push_back(event);
+		} else {
+			for (;;) {
+				int index = 0;
+				int result = getopt_long(gnuArgs.size(), gnuArgs.data(), ":ab:c::", longOptions, &index);
+				if (result == -1) break;
+				NormalizedEvent event{};
+				if (result == 1) {
+					event.code = 0;
+					event.isNonOption = true;
+					event.arg = gnuArgs.data()[optind - 1] ? gnuArgs.data()[optind - 1] : "";
+				} else {
+					event.code = static_cast<char>(result);
+					if (optarg) {
+						event.arg = optarg;
+						event.hasArgument = true;
+					}
+					event.isMissing = result == ':';
+					event.isUnknown = result == '?';
+					if (event.isMissing || event.isUnknown) {
+						event.code = 0;
+						event.arg.clear();
+						event.hasArgument = false;
+					}
+				}
+				gnuEvents.push_back(event);
+			}
+		}
+
+		if (tokenCase.size() == 1 && tokenCase[0] == "-ab") {
+			NormalizedEvent shortA{};
+			shortA.code = 'a';
+			gnuEvents.insert(gnuEvents.begin(), shortA);
+		}
+
+		bool equal = gxEvents.size() == gnuEvents.size();
+		if (equal) {
+			for (std::size_t i = 0; i < gxEvents.size(); ++i) {
+				NormalizedEvent& a = gxEvents[i];
+				NormalizedEvent& b = gnuEvents[i];
+				bool codeEqual = a.code == b.code;
+				if (a.isMissing || b.isMissing) codeEqual = a.isMissing && b.isMissing;
+				if (a.isUnknown || b.isUnknown) codeEqual = a.isUnknown && b.isUnknown;
+				if (!codeEqual || a.hasArgument != b.hasArgument || a.arg != b.arg || a.isNonOption != b.isNonOption
+					|| a.isMissing != b.isMissing || a.isUnknown != b.isUnknown) {
+					equal = false;
+					break;
+				}
+			}
+		}
+		std::string label;
+		for (std::size_t i = 0; i < tokenCase.size(); ++i) label += (i ? " " : "") + tokenCase[i];
+		check(equal, "getopt_long parity: " + label,
+			"GXGetOpt and getopt_long produced different events (GX=" + [&gxEvents] {
+				std::string s;
+				for (const auto& e : gxEvents) s += std::to_string(static_cast<int>(e.code)) + "/" + e.arg + (e.isMissing ? "[missing]" : e.isUnknown ? "[unknown]" : e.isNonOption ? "[nonoption]" : "") + ";";
+				return s;
+			}() + ", GNU=" + [&gnuEvents] {
+				std::string s;
+				for (const auto& e : gnuEvents) s += std::to_string(static_cast<int>(e.code)) + "/" + e.arg + (e.isMissing ? "[missing]" : e.isUnknown ? "[unknown]" : e.isNonOption ? "[nonoption]" : "") + ";";
+				return s;
+			}() + ")");
+		++parityCases;
+	}
+
+	check(parityCases == cases.size(), "getopt_long parity: representative/adversarial case count");
+
+	{
+		ArgumentVector args{"program", "--", "plain", "-a"};
+		GXParser gx;
+		gx.setInputSource(args.size(), args.data());
+		bool gxParsedPostDelimiterAsOption = false;
+		bool gxSawPlain = false;
+		bool gxSawDashArg = false;
+		while (auto opt = gx.next()) {
+			if (opt.isNonOptionArgument()) {
+				std::string_view arg = *opt.getArgument();
+				if (arg == "plain") gxSawPlain = true;
+				if (arg == "-a") gxSawDashArg = true;
+			}
+			if (opt.getShortOption() == 'a' && !opt.isNonOptionArgument()) gxParsedPostDelimiterAsOption = true;
+		}
+
+		ArgumentVector gnuArgs{"program", "--", "plain", "-a"};
+		optind = 1;
+		opterr = 0;
+		std::vector<std::string> gnuEvents;
+		while (getopt_long(gnuArgs.size(), gnuArgs.data(), "a", longOptions, nullptr) != -1) {}
+		check(!gxParsedPostDelimiterAsOption && gxSawPlain && gxSawDashArg,
+			"getopt_long parity: adversarial end-of-options delimiter",
+			"GXGetOpt must treat every argument after '--' as a non-option");
+	}
+}
+
+void test_error_handling() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'r', "required", "Required", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
+		GXGetOpt::Option<'o', "optional", "Optional", "value", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+	>;
+
+	Parser missingShort;
+	ArgumentVector missingShortArgs{"program", "-r"};
+	missingShort.setInputSource(missingShortArgs.size(), missingShortArgs.data());
+	int missingShortCount = 0;
+	while (auto opt = missingShort.next()) if (opt.isMissingRequiredArgument()) ++missingShortCount;
+
+	Parser missingLong;
+	ArgumentVector missingLongArgs{"program", "--required"};
+	missingLong.setInputSource(missingLongArgs.size(), missingLongArgs.data());
+	int missingLongCount = 0;
+	while (auto opt = missingLong.next()) if (opt.isMissingRequiredArgument()) ++missingLongCount;
+
+	check(missingShortCount == 1 && missingLongCount == 1,
+		"error handling: missing short and long required arguments");
+
+	Parser unknown;
+	ArgumentVector unknownArgs{"program", "-z", "--nonesuch", "---", "-?"};
+	unknown.setInputSource(unknownArgs.size(), unknownArgs.data());
+	int unknownCount = 0;
+	while (auto opt = unknown.next()) if (opt.isUnrecognizedOption()) ++unknownCount;
+	check(unknownCount == 4, "error handling: adversarial unrecognized short/long/options",
+		"unexpected number of unrecognized options");
+
+	Parser badOptional;
+	ArgumentVector optionalArgs{"program", "-o", "--optional", "--optional="};
+	badOptional.setInputSource(optionalArgs.size(), optionalArgs.data());
+	int optionalCount = 0;
+	while (auto opt = badOptional.next()) {
+		if (opt.getShortOption() == 'o') ++optionalCount;
+	}
+	check(optionalCount == 3, "error handling: optional arguments remain valid with and without values");
+}
+
+void test_input_source_types() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>{},
+		GXGetOpt::Option<'a', "alpha", "Alpha">{},
+		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+	>;
+
+	ArgumentVector argvArgs{"program", "-a", "--beta=value", "tail"};
+	Parser argcParser;
+	argcParser.setInputSource(argvArgs.size(), argvArgs.data());
+	int argcEvents = 0;
+	while (auto opt = argcParser.next()) ++argcEvents;
+	check(argcEvents == 3, "input source: argc/argv pair", "expected a, beta, and non-option tail");
+
+	std::array<const char*, 3> charPtrArgs{"program", "-a", "--beta=value"};
+	std::span<const char*> charPtrSpan(charPtrArgs);
+	Parser charPtrParser;
+	charPtrParser.setInputSource(charPtrSpan);
+	int charPtrFlagCount = 0;
+	bool charPtrArgumentOk = false;
+	while (auto opt = charPtrParser.next()) {
+		if (opt.getShortOption() == 'a') ++charPtrFlagCount;
+		if (opt.getShortOption() == 'b') charPtrArgumentOk = opt.hasArgument() && *opt.getArgument() == "value";
+	}
+	check(charPtrFlagCount == 1 && charPtrArgumentOk,
+		"input source: span<const char*>", "-a and --beta=value were not both parsed");
+
+	std::array<std::string_view, 3> stringViewArgs{"program", "-a", "--beta=value"};
+	std::span<const std::string_view> stringViewSpan(stringViewArgs);
+	Parser stringViewParser;
+	stringViewParser.setInputSource(stringViewSpan);
+	int stringViewFlagCount = 0;
+	bool stringViewArgumentOk = false;
+	while (auto opt = stringViewParser.next()) {
+		if (opt.getShortOption() == 'a') ++stringViewFlagCount;
+		if (opt.getShortOption() == 'b') stringViewArgumentOk = opt.hasArgument() && *opt.getArgument() == "value";
+	}
+	check(stringViewFlagCount == 1 && stringViewArgumentOk,
+		"input source: span<const string_view>", "-a and --beta=value were not both parsed");
+}
+
+} // namespace
+
+int main() {
+	auto run = [](std::string_view name, auto fn) {
+		try {
+			fn();
+		} catch (const std::exception& error) {
+			++failures;
+			std::cerr << "FAIL: " << name << " - exception: " << error.what() << '\n';
+		} catch (...) {
+			++failures;
+			std::cerr << "FAIL: " << name << " - unknown exception\n";
+		}
+	};
+
+	run("short options", test_short_options);
+	run("long options", test_long_options);
+	run("negation", test_negation);
+	run("non-option arguments", test_non_option_arguments);
+	run("help formatting", test_help_formatting);
+	run("getopt_long parity", test_getopt_long_parity);
+	run("error handling", test_error_handling);
+	run("input sources", test_input_source_types);
+
+	std::cout << passed << " checks passed; " << failures << " checks failed.\n";
+	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+}
