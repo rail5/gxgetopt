@@ -1,13 +1,13 @@
-// Copyright (C) 2026 Andrew S. Rightenburg
-
-// generalized getopt
-// goal: "getopt's parsing is just a special-case of ..."
+/**
+ * Copyright (C) 2026 Andrew S. Rightenburg
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
 
 #pragma once
 
 // Throw a compiler error if the C++ version is less than C++23
 #if __cplusplus < 202302L
-#error "ggetopt.h requires C++23 or later"
+#error "gxgetopt.h requires C++23 or later"
 #endif
 
 #include <algorithm>

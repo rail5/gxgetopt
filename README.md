@@ -1,39 +1,181 @@
 # GXGetOpt
 
-Generalized XGetOpt: a "generalized" form of [XGetOpt](https://github.com/rail5/xgetopt).
+**G**eneralized e**X**tended getopt: a generalized form of [XGetOpt](https://github.com/rail5/xgetopt).
 
-Documentation and full implementation still TBD.
+See the Design section for an explanation of what is meant by "generalized."
 
 ## What is it?
 
-XGetOpt (not this one, the other one) is a C++20 "constexpr-first" wrapper around POSIX `getopt_long`. By "constexpr-first," we mean that it does as much as possible at compile-time (e.g., option definitions and validation) and runtime work is restricted to the actual parsing.
+GXGetOpt is a C++23, header-only, cross-platform, compile-time-configured command-line option parser.
+
+The default configuration parses like `getopt_long` (the test suite covers `getopt_long` parity).
+
+GXGetOpt can also be configured to use custom option prefixes (other than `-` and `--`), and a second *negated* set of prefixes (e.g., `+`, or `no-`) which are also configurable. Parser configuration is validated at compile-time.
+
+GXGetOpt also automatically generates a pre-formatted "help string" at compile-time, based on the provided option definitions and prefixes, detailing the available options and how to use them.
+
+## Status
+
+The implementation is complete but the API is still subject to change before a v1.0.0 release.
+
+## Usage
+
+More complete API documentation is TBD.
+
+### Case 1: Basic (`getopt_long`-like) usage
+
+```cpp
+#include "gxgetopt.h"
+#include <iostream>
+#include <filesystem>
+
+int main(int argc, char* argv[]) {
+	GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG{},
+		GXGetOpt::Option<'h', "help", "Display this help message">{},
+		GXGetOpt::Option<'x', "set-x", "Set the value of x", "arg", GXGetOpt::ArgumentRequirement::OptionalArgument>{},
+		GXGetOpt::Option<'o', "output", "Output file", "file", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+	> parser;
+
+	parser.setInputSource(argc, argv);
+	std::string x = "default value";
+	std::filesystem::path outputFile;
+
+	while (auto opt = parser.next()) {
+		switch (opt.getShortOption()) {
+			case 'h':
+				std::cout << "Options:\n";
+				std::cout << parser.getHelpString();
+				break;
+			case 'x':
+				x = opt.getArgument().value_or("default value");
+				break;
+			case 'o':
+				outputFile = opt.getArgument().value();
+				break;
+			case GXGetOpt::Sentinel::UnrecognizedOption:
+				std::cout << "Unrecognized option: " << opt.getParsedOptionString() << '\n';
+				break;
+			case GXGetOpt::Sentinel::MissingRequiredArgument:
+				std::cout << "Missing required argument for option: " << opt.getParsedOptionString() << '\n';
+				break;
+			case GXGetOpt::Sentinel::NonOptionArgument:
+				std::cout << "Received non-option argument: " << opt.getArgument().value() << '\n';
+				break;
+		}
+	}
+```
+
+### Case 2: Custom prefixes
+
+```cpp
+// ...
+GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<"/", "//">{},
+	GXGetOpt::Option<'h', "help", "Display this help message">{},
+	GXGetOpt::Option<'x', "set-x", "Set the value of x", "arg", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+> parser;
+```
+
+Under this configuration, the parser will recognize `/h` and `//help` as the help option, and `/x` and `//set-x` as the set-x option.
+
+### Case 3: Negated prefixes
+
+```cpp
+// ...
+GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<"-", "--", true, "+", "++">{},
+	GXGetOpt::Option<'h', "help", "Display this help message">{},
+	GXGetOpt::Option<'x', "set-x", "Set the value of x", "arg", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+> parser;
+```
+
+Under this configuration, the parser will recognize `-h`, `--help`, `+h`, and `++help` as the help option. If the prefix is either `+` or `++`, the option is considered negated, and this can be checked with `opt.isNegated()`.
+
+This may be useful, e.g., for flag-based options where the user can explicitly enable or disable a feature, as in Bash's `set -o` and `set +o` commands.
+
+### Case 4: GCC-style nested option parsers
+
+```cpp
+// ...
+GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG{},
+	GXGetOpt::Option<'W', "warning", "Set a warning option", "warning_option", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+> main_parser;
+
+GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<"-", "", true, "+", "no-">{},
+	GXGetOpt::Option<1001, "unused-variable", "Enable/disable unused variable warnings">{},
+	GXGetOpt::Option<1002, "error", "Enable/disable treating warnings as errors", "warning_option", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+> warning_parser;
+
+main_parser.setInputSource(argc, argv);
+
+while (auto opt = main_parser.next()) {
+	switch (opt.getShortOption()) {
+		case 'W': {
+			auto arg = opt.getArgument().value();
+			std::span<std::string_view> warning_args(&arg, 1);
+			warning_parser.setInputSource(warning_args);
+			while (auto warning_opt = warning_parser.next()) {
+				switch (warning_opt.getShortOption()) {
+					case 1001:
+						if (warning_opt.isNegated()) {
+							std::cout << "Disabling unused variable warnings\n";
+						} else {
+							std::cout << "Enabling unused variable warnings\n";
+						}
+						break;
+					case 1002: {
+						std::string_view warning_option = warning_opt.getArgument().value_or("all");
+						if (warning_opt.isNegated()) {
+							std::cout << "Disabling warnings as errors for: " << warning_option << '\n';
+						} else {
+							std::cout << "Enabling warnings as errors for: " << warning_option << '\n';
+						}
+						break;
+					}
+					default:
+						std::cout << "Unknown warning option: " << warning_opt.getParsedOptionString() << '\n';
+						break;
+				}
+			}
+			break;
+		}
+	}
+}
+```
+
+The above configures 2 parsers. The main parser recognizes `-W`, and dispatches its *argument* to the secondary parser.
+
+Under this configuration, the program will recognize `-Wunused-variable` and `-Wno-unused-variable` (to enable or disable, respectively). The program will also recognize `-Werror`, `-Werror=unused-variable`, `-Wno-error=unused-variable`, etc.
+
+## Design
 
 The idea behind GXGetOpt is the following:
 
-1. We start by considering `getopt_long` to be a **parser generator** rather than a parser. That is, only once you've defined a set of options do you have a parser for a particular grammar, and that grammar is defined by a combination of *a)* the universal rules imposed by `getopt_long` and *b)* the user-provided option definitions. The universal rules are things like: short-options may be clustered, long-options are prefixed with `--`, and so on.
+1. We start by considering `getopt_long` to be a **parser generator** rather than a parser. That is, only once you've defined a set of options do you have a parser for a particular grammar. This grammar is defined both by the general rules of `getopt_long` and the specific options you define.
 
 2. Under this view, it can be said that there is a **set** of grammars which can be defined by a `getopt_long` parser. This set is infinite, but it is not unrestrained: it *is* possible to describe this set totally. Call this set $G$. For any grammar in $G$, there is a `getopt_long` parser which can parse it.
 
-3. GXGetOpt is intended to be a parser generator for a **strict superset** of $G$: that is, a `getopt_long` parser is simply a special-case of a GXGetOpt parser, and any grammar in the set $G$ can also be parsed by a GXGetOpt parser. However, there are grammars which can be defined by a GXGetOpt parser which cannot be defined by a `getopt_long` parser.
+3. GXGetOpt is intended to be a parser generator for a **strict superset** of $G$ (call it $G'$): that is, a `getopt_long` parser is simply a special-case of a GXGetOpt parser, and any grammar in the set $G$ can also be parsed by a GXGetOpt parser. However, there are grammars which can be defined by a GXGetOpt parser which cannot be defined by a `getopt_long` parser.
 
-### Why superset?
+Crucially, the set $G'$ is also totally describable, and the GXGetOpt parser generator is intended to be a complete parser generator for $G'$.
 
-Here are 3 *very common* cases of command-line option grammars:
+It is not the goal that GXGetOpt be itself a "superset" of `getopt_long`, but that the set of grammars which it parses should be a superset of the set of grammars which `getopt_long` parses. That is, the **interface** of GXGetOpt is not intended to be directly compatible with the interface of `getopt_long`.
 
-Grammar 1. The ordinary `getopt_long` grammar. Short options are each specified as `-a`, `-b`, etc., and can be clustered as `-ab`. Long options are specified as `--foo`, `--bar`, etc. This is the majority of CLI option grammars out there.
+Likewise we do not consider the "behavior" of `getopt_long` to be important to replicate, insofar as that behavior is not *parsing* behavior. For example, how `getopt_long` responds to unrecognized options, or how it handles the end-of-options marker, is not considered to be part of the grammar which it parses, but a part of the set of semantic actions which it performs while parsing. These semantic actions are not part of the grammar, and are not necessarily replicated by GXGetOpt.
 
-Grammar 2. The enable/disable flag grammar. This grammar does not belong to the set $G$. Short options are prefixed by *either* `-` or `+`: if prefixed by `+`, they are *negated*. Bash's `set` command is an example of this in practice: `set -o noclobber` enables the `noclobber` option, while `set +o noclobber` disables it.
+By default, GXGetOpt behaves very similarly to `getopt_long` with the `RETURN_IN_ORDER` flag enabled (although there is the slight difference that `getopt_long` simply "quits" when it reaches the end-of-options marker, while GXGetOpt continues to return non-option arguments until the end of the input is reached).
 
-Grammar 3. Consider the grammar describing GCC's warning flags. Each warning flag is given as an argument to `-W`: `-W` itself is an option belonging to an ordinary grammar in set $G$. The argument to `-W`, however, is parsed according to a different grammar: long-options only (e.g., `unused-variable` in `-Wunused-variable`), long-options have a null (epsilon) prefix, and negation is possible with a prefix of `no-`, as in `no-unused-variable` in `-Wno-unused-variable`. Some of these options take arguments, specified in the usual `getopt_long` way, as in `-Werror=unused-variable`.
+### Ambiguity prevention
 
-Of the above, only grammar 1 can actually be parsed by a `getopt_long` parser, because only grammar 1 belongs to the set $G$. GXGetOpt intends to superset $G$ to $G'$, where $G'$ includes grammars 2 and 3, as well as many others.
+It is important that GXGetOpt should prevent grammatical ambiguity at compile-time.
 
-### How superset?
+An example of one such ambiguity: Short options are prefixed by `ab`, long options are prefixed by `abc`. Negations are disabled. One short option `c` is defined which takes an argument. One long option `d` is defined. In this case, the string `abcd` has two valid parses: short-option `c` with argument `d`, and long-option `d` with no argument.
 
-1. Allow user-configurable prefixes for each option type. `-` and `--` are the standard (default) prefixes for short and long options, respectively, but the user can specify any prefix they want. At most *one* option type may have a null prefix. Each option type must have a unique prefix.
+This ambiguity is detected at compile-time and results in a compiler error. We detect ambiguities by building state machines for each option type and checking for intersections between them: for each pair of state machines, if there exists an identical set of state transitions which results in an `accept` state in both machines, then the grammars are ambiguous, and the program will not compile.
 
-2. Offer a `enable_negation` flag, which is disabled by default (s.t. the default case of GXGetOpt produces a parser which is equivalent equivalent to a `getopt_long` parser). If negation is enabled, two more option types are added (with two more corresponding prefixes): negated short options and negated long options. The prefixes for these two types are also user-configurable, but they must be distinct from the prefixes of the other option types. The default prefixes for negated short and long options are `+` and `++`, respectively.
+## License
 
-3. Prevent grammatical ambiguity at compile-time. An example of one such ambiguity: Short options are prefixed by `ab`, long options are prefixed by `abc`. Negations are disabled. One short option `c` is defined which takes an argument. One long option `d` is defined. In this case, the string `abcd` has two valid parses: short-option `c` with argument `d`, and long-option `d` with no argument. This ambiguity is detected at compile-time and results in a compiler error. We detect ambiguities by building state machines for each option type and checking for intersections between them: for each pair of state machines, if there exists an identical set of state transitions which results in an `accept` state in both machines, then the grammars are ambiguous.
-
-Hopefully as this develops I'll also figure out a simpler way to explain what it is and what it does.
+GXGetOpt is free software licensed under the [GPL-2.0-or-later](https://spdx.org/licenses/GPL-2.0-or-later.html) license.
