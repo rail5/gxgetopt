@@ -11,19 +11,17 @@
 #endif
 
 #include <algorithm>
-#include <queue>
 #include <string_view>
 #include <cstdint>
 #include <array>
-#include <functional>
 #include <stdexcept>
 #include <optional>
-#include <iostream>
 #include <type_traits>
 #include <utility>
 #include <span>
 #include <cstddef>
-#include <iterator>
+#include <variant>
+#include <vector>
 
 namespace GXGetOpt {
 
@@ -262,39 +260,27 @@ struct ParserCFG {
 template <ParserCFG config, Option... Options>
 class OptionParser {
 	public:
-		void setInputSource(int argc, char** argv) {
+		void setInputSource(int argc, char** argv, bool skip_argv0 = true) {
 			input_source = std::pair<int, char**>(argc, argv);
 			clearState();
-			nextArg(); // skip argv[0]
+			calculateMaxIndex();
+			if (skip_argv0) nextArg();
 		}
 		void setInputSource(std::span<const char*> args) {
 			input_source = args;
 			clearState();
+			calculateMaxIndex();
 		}
 		void setInputSource(std::span<const std::string_view> args) {
 			input_source = args;
 			clearState();
+			calculateMaxIndex();
 		}
 
 		ParsedOption next() {
-			const std::size_t max = [this]() -> std::size_t {
-				if (std::holds_alternative<std::monostate>(input_source)) return 0;
-				if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::get<std::pair<int, char**>>(input_source).first;
-				if (std::holds_alternative<std::span<const char*>>(input_source)) return std::get<std::span<const char*>>(input_source).size();
-				if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source).size();
-				return 0;
-			}();
+			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
 
-			if (current_index >= max) return ParsedOption{Sentinel::EndOfOptions, "", false};
-
-			std::string_view current = [this]() -> std::string_view {
-				if (std::holds_alternative<std::monostate>(input_source)) return "";
-				if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
-				if (std::holds_alternative<std::span<const char*>>(input_source)) return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
-				if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source)[current_index];
-				return "";
-			}();
-
+			std::string_view current = fetchCurrentArg();
 			std::string_view full_input = current;
 
 			if (current_prefix_type == PrefixType::ERROR) {
@@ -352,14 +338,8 @@ class OptionParser {
 						} else {
 							// The argument is the next argument, if there is one
 							nextArg();
-							if (current_index < max) {
-								std::string_view arg = [this]() -> std::string_view {
-									if (std::holds_alternative<std::monostate>(input_source)) return "";
-									if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
-									if (std::holds_alternative<std::span<const char*>>(input_source)) return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
-									if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source)[current_index];
-									return "";
-								}();
+							if (current_index < max_index) {
+								std::string_view arg = fetchCurrentArg();
 								nextArg();
 								return ParsedOption{shortOpt, received, negated, arg};
 							} else {
@@ -438,14 +418,8 @@ class OptionParser {
 						} else {
 							// The argument is the next argument, if there is one
 							nextArg();
-							if (current_index < max) {
-								std::string_view arg = [this]() -> std::string_view {
-									if (std::holds_alternative<std::monostate>(input_source)) return "";
-									if (std::holds_alternative<std::pair<int, char**>>(input_source)) return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
-									if (std::holds_alternative<std::span<const char*>>(input_source)) return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
-									if (std::holds_alternative<std::span<const std::string_view>>(input_source)) return std::get<std::span<const std::string_view>>(input_source)[current_index];
-									return "";
-								}();
+							if (current_index < max_index) {
+								std::string_view arg = fetchCurrentArg();
 								nextArg();
 								return ParsedOption{scannable_opts[0].second->shortOption, to_scan, negated, arg};
 							} else {
@@ -488,12 +462,39 @@ class OptionParser {
 			std::monostate
 		>;
 		InputSource input_source = std::monostate{};
+		std::size_t max_index = 0;
 		std::size_t current_index = 0;
 		std::size_t current_short_option_index = 0; // For iterating through clusters of short options
 		PrefixType current_prefix_type = PrefixType::ERROR;
 
+		void calculateMaxIndex() {
+			if (std::holds_alternative<std::pair<int, char**>>(input_source)) {
+				max_index = std::get<std::pair<int, char**>>(input_source).first;
+			} else if (std::holds_alternative<std::span<const char*>>(input_source)) {
+				max_index = std::get<std::span<const char*>>(input_source).size();
+			} else if (std::holds_alternative<std::span<const std::string_view>>(input_source)) {
+				max_index = std::get<std::span<const std::string_view>>(input_source).size();
+			} else {
+				max_index = 0;
+			}
+		}
+
+		std::string_view fetchCurrentArg() const {
+			if (std::holds_alternative<std::pair<int, char**>>(input_source)) {
+				return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
+			}
+			if (std::holds_alternative<std::span<const char*>>(input_source)) {
+				return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
+			}
+			if (std::holds_alternative<std::span<const std::string_view>>(input_source)) {
+				return std::get<std::span<const std::string_view>>(input_source)[current_index];
+			}
+			return "";
+		}
+
 		void clearState() {
 			current_index = 0;
+			max_index = 0;
 			current_short_option_index = 0;
 			current_prefix_type = PrefixType::ERROR;
 		}
@@ -819,4 +820,4 @@ class OptionParser {
 		// upgrading to C++26 would allow us to print exactly what the ambiguity is.
 };
 
-} // namespace XGetOpt
+} // namespace GXGetOpt
