@@ -112,37 +112,37 @@ GXGetOpt::OptionParser<
 main_parser.setInputSource(argc, argv);
 
 while (auto opt = main_parser.next()) {
-	switch (opt.getShortOption()) {
-		case 'W': {
-			auto arg = opt.getArgument().value();
-			std::span<std::string_view> warning_args(&arg, 1);
-			warning_parser.setInputSource(warning_args);
-			while (auto warning_opt = warning_parser.next()) {
-				switch (warning_opt.getShortOption()) {
-					case 1001:
-						if (warning_opt.isNegated()) {
-							std::cout << "Disabling unused variable warnings\n";
-						} else {
-							std::cout << "Enabling unused variable warnings\n";
-						}
-						break;
-					case 1002: {
-						std::string_view warning_option = warning_opt.getArgument().value_or("all");
-						if (warning_opt.isNegated()) {
-							std::cout << "Disabling warnings as errors for: " << warning_option << '\n';
-						} else {
-							std::cout << "Enabling warnings as errors for: " << warning_option << '\n';
-						}
-						break;
-					}
-					default:
-						std::cout << "Unknown warning option: " << warning_opt.getParsedOptionString() << '\n';
-						break;
-				}
-			}
-			break;
-		}
-	}
+  switch (opt.getShortOption()) {
+    case 'W': {
+      auto arg = opt.getArgument().value();
+      std::span<std::string_view> warning_args(&arg, 1);
+      warning_parser.setInputSource(warning_args);
+      while (auto warning_opt = warning_parser.next()) {
+        switch (warning_opt.getShortOption()) {
+          case 1001:
+            if (warning_opt.isNegated()) {
+              std::cout << "Disabling unused variable warnings\n";
+            } else {
+              std::cout << "Enabling unused variable warnings\n";
+            }
+            break;
+          case 1002: {
+            std::string_view warning_option = warning_opt.getArgument().value_or("all");
+            if (warning_opt.isNegated()) {
+              std::cout << "Disabling warnings as errors for: " << warning_option << '\n';
+            } else {
+              std::cout << "Enabling warnings as errors for: " << warning_option << '\n';
+            }
+            break;
+          }
+          default:
+            std::cout << "Unknown warning option: " << warning_opt.getParsedOptionString() << '\n';
+            break;
+        }
+      }
+      break;
+    }
+  }
 }
 ```
 
