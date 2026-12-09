@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <string_view>
+#include <string>
 #include <cstdint>
 #include <array>
 #include <stdexcept>
@@ -199,6 +200,118 @@ struct OptionView {
 		description(option.descriptionText),
 		argRequirement(option.argRequirement),
 		argumentPlaceholder(option.argumentPlaceholder) {}
+
+	constexpr std::string generateHelpStringLabel(std::string_view shortopt_prefix, std::string_view longopt_prefix) const {
+		/*
+		Format (assuming shortopt_prefix = '-', longopt_prefix = '--'):
+		-x, --example <arg>
+		-x, --example
+		-x, --example[=arg]
+		-x <arg>
+		-x
+		-x[arg]
+		--example <arg>
+		--example
+		--example[=arg]
+		Obviously substitute the actual user-defined prefixes.
+		*/
+		std::string label;
+		if (canBeParsedByShortOption()) {
+			label += shortopt_prefix;
+			label += static_cast<char>(shortOption);
+			if (canBeParsedByLongOption()) label += ", ";
+		}
+		if (canBeParsedByLongOption()) {
+			label += longopt_prefix;
+			label += longOption;
+		}
+		if (argRequirement == ArgumentRequirement::RequiredArgument) {
+			label += " <";
+			label += argumentPlaceholder;
+			label += '>';
+		} else if (argRequirement == ArgumentRequirement::OptionalArgument) {
+			label += '[';
+			if (canBeParsedByLongOption()) label += '=';
+			label += argumentPlaceholder;
+			label += ']';
+		}
+		return label;
+	}
+
+	constexpr std::vector<std::string> formatDescriptionLines(std::size_t startColumn, std::size_t maxWidth = 78) const {
+		// Return a vector s.t. each element is one line of the option description,
+		// and s.t. each line is not longer than maxWidth - startColumn characters,
+		// and s.t. no line is broken in the middle of a word, unless a single word is itself longer than a whole line can be,
+		// in which case:
+		// 1. the word is broken at maxWidth - startColumn - 1 characters
+		// 2. a hyphen is added, unless the last character before the break was already a hyphen,
+		// 3. the rest of the word continues on the next line, possibly broken again if it is still too long for a line.
+		std::vector<std::string> lines;
+		std::string currentLine;
+		std::size_t currentColumn = startColumn;
+		std::size_t lineLength = maxWidth - startColumn;
+		std::size_t index = 0;
+
+		auto get_next_word_or_newline = [&](std::string_view str, std::size_t start) -> std::pair<std::string_view, std::size_t> {
+			// Either return the new word, or if we find a newline among the preceding whitespace, return a newline instead of the word.
+			std::size_t i = start;
+			while (i < str.length() && Helpers::is_whitespace_but_not_newline(str[i])) i++;
+			if (i >= str.length()) return {std::string_view(), i}; // No more words
+			if (str[i] == '\n') return {std::string_view(&str[i], 1), i + 1};
+			std::size_t word_start = i;
+			while (i < str.length() && !Helpers::is_whitespace(str[i])) i++;
+			return {std::string_view(str.data() + word_start, i - word_start), i};
+		};
+
+		while (index < description.length()) {
+			auto [word, nextIndex] = get_next_word_or_newline(description, index);
+			if (word.empty()) break; // No more words
+			if (word == "\n") {
+				lines.push_back(currentLine);
+				currentLine.clear();
+				currentColumn = startColumn;
+				index = nextIndex;
+				continue;
+			}
+			std::size_t remainingSpace = maxWidth - currentColumn;
+			if (word.length() > lineLength) {
+				std::size_t cutPosition = remainingSpace - 1;
+				if (word[cutPosition - 1] == '-') cutPosition--; // If it's not already a hyphen, we need to cut one further back so we can add a hyphen at the end of the line.
+				currentLine += std::string(word.begin(), word.begin() + cutPosition);
+				if (currentLine.back() != '-') currentLine += '-';
+				lines.push_back(currentLine);
+				currentLine.clear();
+				currentColumn = startColumn;
+				while (cutPosition < word.length()) {
+					std::size_t nextCut = std::min(cutPosition + lineLength - 1, word.length());
+					if (nextCut < word.length() && word[nextCut - 1] == '-') nextCut--; // same as above
+					currentLine += std::string(word.begin() + cutPosition, word.begin() + nextCut);
+					if (nextCut < word.length() && currentLine.back() != '-') currentLine += '-';
+					if (nextCut < word.length()) {
+						lines.push_back(currentLine);
+						currentLine.clear();
+					}
+					cutPosition = nextCut;
+				}
+				currentColumn = startColumn;
+			} else if (word.length() + 1 > remainingSpace) {
+				lines.push_back(currentLine);
+				currentLine.clear();
+				currentLine += std::string(word);
+				currentColumn = startColumn + word.length();
+			} else {
+				if (!currentLine.empty()) {
+					currentLine += ' ';
+					currentColumn++;
+				}
+				currentLine += std::string(word);
+				currentColumn += word.length();
+			}
+			index = nextIndex;
+		}
+		if (!currentLine.empty()) lines.push_back(currentLine);
+		return lines;
+	}
 };
 
 class ParsedOption {
@@ -276,6 +389,8 @@ class OptionParser {
 			clearState();
 			calculateMaxIndex();
 		}
+
+		constexpr std::string_view getHelpString() const { return help_string.view(); }
 
 		ParsedOption next() {
 			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
@@ -523,6 +638,66 @@ class OptionParser {
 			}
 			return true;
 		}(), "Duplicate option strings found in the provided options. Each option must have unique short and long option strings.");
+
+		static constexpr std::string generateHelpString_stdstring() {
+			/*
+			Format:
+			  -o, --output <arg>    Description wrapped
+			                        at column 80 and
+                                    aligned with others
+			  -x[optional_arg]      Etc
+			  --long-only[=opt_arg] Etc
+			*/
+			std::string result;
+
+			// Calculate the longest label length for alignment
+			// (i.e., each label will be padded with spaces to this length before the description is printed)
+			const std::size_t longest_label_length = []() consteval {
+				std::size_t max_length = 0;
+				for (const auto& opt : options) {
+					std::size_t length = opt.generateHelpStringLabel(config.short_option_prefix.view(), config.long_option_prefix.view()).length();
+					if (length > max_length) max_length = length;
+				}
+				return max_length;
+			}();
+
+			// If the labels themselves take up the entire line (80 columns),
+			// then the descriptions should be printed on the lines following the labels,
+			// indented with 4 spaces instead of 2
+			bool print_descriptions_on_new_lines = longest_label_length + 2 + 1 >= 64;
+			// +2 for the "  " before the label, +1 for at least one space before the description
+			// and an arbitrary minimum "description line length."
+			const std::size_t description_column = print_descriptions_on_new_lines ? 4 : longest_label_length + 1;
+
+			for (const auto& opt : options) {
+				auto label = opt.generateHelpStringLabel(config.short_option_prefix.view(), config.long_option_prefix.view());
+				result += "  ";
+				result += label;
+				std::size_t column = label.length();
+				if (print_descriptions_on_new_lines) {
+					result += '\n';
+					column = 0;
+				}
+				while (column++ < description_column) result += ' ';
+				auto description_lines = opt.formatDescriptionLines(description_column);
+				result += description_lines[0];
+				for (std::size_t i = 1; i < description_lines.size(); i++) {
+					result += "\n  ";
+					result += std::string(description_column, ' ');
+					result += description_lines[i];
+				}
+				result += '\n';
+			}
+
+			return result;
+		}
+
+		static constexpr std::size_t help_string_length = generateHelpString_stdstring().length();
+		static constexpr Helpers::FixedString<help_string_length> help_string = []() consteval {
+			Helpers::FixedString<help_string_length> fs;
+			fs.append(generateHelpString_stdstring());
+			return fs;
+		}();
 
 		static constexpr std::size_t number_of_short_options = []() consteval {
 			std::size_t count = 0;
