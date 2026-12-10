@@ -58,19 +58,19 @@ template<std::size_t N>
 struct FixedString {
 	std::array<char, N> data{};
 	std::size_t size = 0;
-	constexpr FixedString() = default;
-	constexpr FixedString(const char (&str)[N]) {
+	constexpr FixedString() noexcept = default;
+	constexpr FixedString(const char (&str)[N]) noexcept {
 		while (size + 1 < N && str[size] != '\0') {
 			data[size] = str[size];
 			size++;
 		}
 		if (size < N) data[size] = '\0';
 	}
-	constexpr ~FixedString() = default;
-	constexpr FixedString(const FixedString& other) = default;
+	constexpr ~FixedString() noexcept = default;
+	constexpr FixedString(const FixedString& other) noexcept = default;
 	constexpr FixedString(FixedString&& other) noexcept = default;
-	constexpr FixedString& operator=(const FixedString& other) = default;
-	constexpr FixedString& operator=(FixedString&& other) = default;
+	constexpr FixedString& operator=(const FixedString& other) noexcept = default;
+	constexpr FixedString& operator=(FixedString&& other) noexcept = default;
 
 	constexpr const char* c_str() const { return data.data(); }
 
@@ -235,14 +235,14 @@ struct OptionView {
 	constexpr bool canBeParsedByShortOption() const { return shortOption >= 33 && shortOption <= 126; } // Printable (non-whitespace) ASCII range
 	constexpr bool canBeParsedByLongOption() const { return !longOption.empty(); }
 
-	constexpr OptionView() = default;
-	constexpr OptionView(option_like auto&& option)
+	constexpr OptionView() noexcept = default;
+	constexpr OptionView(option_like auto&& option) noexcept
 		: shortOption(option.shortOption),
 		longOption(option.longOption),
 		description(option.descriptionText),
 		argRequirement(option.argRequirement),
 		argumentPlaceholder(option.argumentPlaceholder) {}
-	constexpr OptionView(int short_opt, std::string_view long_opt, std::string_view desc, ArgumentRequirement arg_req, std::string_view placeholder)
+	constexpr OptionView(int short_opt, std::string_view long_opt, std::string_view desc, ArgumentRequirement arg_req, std::string_view placeholder) noexcept
 		: shortOption(short_opt),
 		longOption(long_opt),
 		description(desc),
@@ -374,7 +374,7 @@ struct OptionView {
 class ParsedOption {
 	public:
 		ParsedOption() = delete;
-		ParsedOption(int shortOpt, std::string_view receivedOpt, bool negated, std::optional<std::string_view> arg = std::nullopt)
+		ParsedOption(int shortOpt, std::string_view receivedOpt, bool negated, std::optional<std::string_view> arg = std::nullopt) noexcept
 			: shortOption(shortOpt), receivedOption(receivedOpt), argument(arg), negated(negated) {}
 
 		/**
