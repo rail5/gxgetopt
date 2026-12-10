@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#pragma once
+#ifndef GXGETOPT_H_
+#define GXGETOPT_H_
 
 #if __cplusplus < 202002L
 #error "gxgetopt.h requires C++20 or later"
@@ -167,12 +168,16 @@ enum class ArgumentRequirement : std::uint8_t {
 	OptionalArgument = 2,
 };
 
+static constexpr ArgumentRequirement NoArgument = ArgumentRequirement::NoArgument;
+static constexpr ArgumentRequirement RequiredArgument = ArgumentRequirement::RequiredArgument;
+static constexpr ArgumentRequirement OptionalArgument = ArgumentRequirement::OptionalArgument;
+
 template <
 	int short_opt,
 	Helpers::FixedString long_opt,
 	Helpers::FixedString description,
-	Helpers::FixedString placeholder_text = "arg",
-	ArgumentRequirement arg_requirement = ArgumentRequirement::NoArgument
+	ArgumentRequirement arg_requirement = ArgumentRequirement::NoArgument,
+	Helpers::FixedString placeholder_text = "arg"
 >
 struct Option {
 	static constexpr auto shortOption = short_opt;
@@ -222,6 +227,12 @@ struct OptionView {
 		description(option.descriptionText),
 		argRequirement(option.argRequirement),
 		argumentPlaceholder(option.argumentPlaceholder) {}
+	constexpr OptionView(int short_opt, std::string_view long_opt, std::string_view desc, ArgumentRequirement arg_req, std::string_view placeholder)
+		: shortOption(short_opt),
+		longOption(long_opt),
+		description(desc),
+		argRequirement(arg_req),
+		argumentPlaceholder(placeholder) {}
 
 	constexpr std::string generateHelpStringLabel(std::string_view shortopt_prefix, std::string_view longopt_prefix) const {
 		/*
@@ -398,16 +409,25 @@ struct ParserCFG {
 	}(), "All option prefixes must be unique.");
 };
 
-template <ParserCFG config, Option... Options>
+template <class T>
+concept parser_cfg_like = requires {
+	std::remove_cvref_t<T>::short_option_prefix;
+	std::remove_cvref_t<T>::long_option_prefix;
+	std::remove_cvref_t<T>::negated_options_enabled;
+	std::remove_cvref_t<T>::negated_short_option_prefix;
+	std::remove_cvref_t<T>::negated_long_option_prefix;
+};
+
+template <parser_cfg_like config, option_like... Options>
 class OptionParser {
 	public:
-		void setInputSource(int argc, char** argv, bool skip_argv0 = true) {
-			input_source = std::pair<int, char**>(argc, argv);
+		void setInputSource(int argc, const char* const* argv, bool skip_argv0 = true) {
+			input_source = std::pair<int, const char* const*>(argc, argv);
 			clearState();
 			calculateMaxIndex();
 			if (skip_argv0) nextArg();
 		}
-		void setInputSource(std::span<const char*> args) {
+		void setInputSource(std::span<const char* const> args) {
 			input_source = args;
 			clearState();
 			calculateMaxIndex();
@@ -601,6 +621,46 @@ class OptionParser {
 			nextArg();
 			throw std::logic_error("Unreachable code reached in OptionParser::next(). This indicates a bug in the parser implementation.");
 		}
+
+		/**
+		 * @brief Get the remaining unparsed arguments.
+		 * This function returns the remaining unparsed arguments in the same format as the input source was set.
+		 * If the input source was set with argc/argv, it returns a std::pair<int, const char* const*> (the new argc and argv).
+		 * If the input source was set with std::span<const char* const>, it returns a std::span<const char* const> of the remaining arguments.
+		 * If the input source was set with std::span<const std::string_view>, it returns a std::span<const std::string_view> of the remaining arguments.
+		 * @tparam T The type of the return value, which must match the type of the input source.
+		 * @return T The remaining unparsed arguments in the same format as the input source was set.
+		 * @throws std::logic_error if the input source was not set or if the type T does not match the type of the input source.
+		 */
+		template <class T>
+		requires
+			std::is_same_v<T, std::pair<int, const char* const*>>
+			|| std::is_same_v<T, std::span<const char* const>>
+			|| std::is_same_v<T, std::span<const std::string_view>>
+		T getRemainingArgs() const {
+			if constexpr (std::is_same_v<T, std::pair<int, const char* const*>>) {
+				if (std::holds_alternative<std::pair<int, const char* const*>>(input_source)) {
+					auto [argc, argv] = std::get<std::pair<int, const char* const*>>(input_source);
+					return {static_cast<int>(argc - current_index), argv + current_index};
+				}
+				throw std::logic_error("Cannot return remaining args as std::pair<int, const char* const*> because the input source was not set as such.");
+			}
+			if constexpr (std::is_same_v<T, std::span<const char* const>>) {
+				if (std::holds_alternative<std::span<const char* const>>(input_source)) {
+					auto args = std::get<std::span<const char* const>>(input_source);
+					return args.subspan(current_index);
+				}
+				throw std::logic_error("Cannot return remaining args as std::span<const char* const> because the input source was not set as such.");
+			}
+			if constexpr (std::is_same_v<T, std::span<const std::string_view>>) {
+				if (std::holds_alternative<std::span<const std::string_view>>(input_source)) {
+					auto args = std::get<std::span<const std::string_view>>(input_source);
+					return args.subspan(current_index);
+				}
+				throw std::logic_error("Cannot return remaining args as std::span<const std::string_view> because the input source was not set as such.");
+			}
+			throw std::logic_error("Unreachable code reached in OptionParser::getRemainingArgs(). This indicates a bug in the parser implementation.");
+		}
 	private:
 		enum class PrefixType : std::uint8_t {
 			ERROR = 0b000,
@@ -614,8 +674,8 @@ class OptionParser {
 		static constexpr bool is_negated_prefix(PrefixType t) { return static_cast<std::uint8_t>(t) & 0b100; }
 
 		using InputSource = std::variant<
-			std::pair<int, char**>,
-			std::span<const char*>,
+			std::pair<int, const char* const*>,
+			std::span<const char* const>,
 			std::span<const std::string_view>,
 			std::monostate
 		>;
@@ -627,10 +687,10 @@ class OptionParser {
 		bool force_nonoption_arg_parse = false;
 
 		void calculateMaxIndex() {
-			if (std::holds_alternative<std::pair<int, char**>>(input_source)) {
-				max_index = std::get<std::pair<int, char**>>(input_source).first;
-			} else if (std::holds_alternative<std::span<const char*>>(input_source)) {
-				max_index = std::get<std::span<const char*>>(input_source).size();
+			if (std::holds_alternative<std::pair<int, const char* const*>>(input_source)) {
+				max_index = std::get<std::pair<int, const char* const*>>(input_source).first;
+			} else if (std::holds_alternative<std::span<const char* const>>(input_source)) {
+				max_index = std::get<std::span<const char* const>>(input_source).size();
 			} else if (std::holds_alternative<std::span<const std::string_view>>(input_source)) {
 				max_index = std::get<std::span<const std::string_view>>(input_source).size();
 			} else {
@@ -639,11 +699,11 @@ class OptionParser {
 		}
 
 		std::string_view fetchCurrentArg() const {
-			if (std::holds_alternative<std::pair<int, char**>>(input_source)) {
-				return std::string_view(std::get<std::pair<int, char**>>(input_source).second[current_index]);
+			if (std::holds_alternative<std::pair<int, const char* const*>>(input_source)) {
+				return std::string_view(std::get<std::pair<int, const char* const*>>(input_source).second[current_index]);
 			}
-			if (std::holds_alternative<std::span<const char*>>(input_source)) {
-				return std::string_view(std::get<std::span<const char*>>(input_source)[current_index]);
+			if (std::holds_alternative<std::span<const char* const>>(input_source)) {
+				return std::string_view(std::get<std::span<const char* const>>(input_source)[current_index]);
 			}
 			if (std::holds_alternative<std::span<const std::string_view>>(input_source)) {
 				return std::get<std::span<const std::string_view>>(input_source)[current_index];
@@ -667,12 +727,15 @@ class OptionParser {
 		static constexpr std::size_t N = sizeof...(Options);
 		using OptionArray = std::array<OptionView, N>;
 
-		static constexpr OptionArray options = []() consteval {
-			OptionArray arr{};
-			std::size_t index = 0;
-			((arr[index++] = OptionView{Options}), ...);
-			return arr;
-		}();
+		static constexpr OptionArray options = OptionArray{{
+			OptionView{
+				Options::shortOption,
+				Options::longOption.view(),
+				Options::descriptionText.view(),
+				Options::argRequirement,
+				Options::argumentPlaceholder.view()
+			}...
+		}};
 
 		static_assert([]() constexpr {
 			for (std::size_t i = 0; i < N; i++) {
@@ -700,7 +763,7 @@ class OptionParser {
 			const std::size_t longest_label_length = []() consteval {
 				std::size_t max_length = 0;
 				for (const auto& opt : options) {
-					std::size_t length = opt.generateHelpStringLabel(config.short_option_prefix.view(), config.long_option_prefix.view()).length();
+					std::size_t length = opt.generateHelpStringLabel(config::short_option_prefix.view(), config::long_option_prefix.view()).length();
 					if (length > max_length) max_length = length;
 				}
 				return max_length;
@@ -715,7 +778,7 @@ class OptionParser {
 			const std::size_t description_column = print_descriptions_on_new_lines ? 4 : longest_label_length + 1;
 
 			for (const auto& opt : options) {
-				auto label = opt.generateHelpStringLabel(config.short_option_prefix.view(), config.long_option_prefix.view());
+				auto label = opt.generateHelpStringLabel(config::short_option_prefix.view(), config::long_option_prefix.view());
 				result += "  ";
 				result += label;
 				std::size_t column = label.length();
@@ -784,15 +847,15 @@ class OptionParser {
 			return arr;
 		}();
 
-		static constexpr std::size_t number_of_prefixes = config.negated_options_enabled ? 4 : 2;
+		static constexpr std::size_t number_of_prefixes = config::negated_options_enabled ? 4 : 2;
 
 		static constexpr std::array<std::pair<std::string_view, PrefixType>, number_of_prefixes> prefixes = []() consteval {
 			std::array<std::pair<std::string_view, PrefixType>, number_of_prefixes> arr{};
-			arr[0] = {config.short_option_prefix.view(), PrefixType::SHORT};
-			arr[1] = {config.long_option_prefix.view(), PrefixType::LONG};
-			if constexpr (config.negated_options_enabled) {
-				arr[2] = {config.negated_short_option_prefix.view(), PrefixType::NEGATED_SHORT};
-				arr[3] = {config.negated_long_option_prefix.view(), PrefixType::NEGATED_LONG};
+			arr[0] = {config::short_option_prefix.view(), PrefixType::SHORT};
+			arr[1] = {config::long_option_prefix.view(), PrefixType::LONG};
+			if constexpr (config::negated_options_enabled) {
+				arr[2] = {config::negated_short_option_prefix.view(), PrefixType::NEGATED_SHORT};
+				arr[3] = {config::negated_long_option_prefix.view(), PrefixType::NEGATED_LONG};
 			}
 			std::sort(arr.begin(), arr.end(), [](const auto& a, const auto& b) { return a.first.length() > b.first.length(); }); // Sort by length descending
 			return arr;
@@ -987,11 +1050,11 @@ class OptionParser {
 				long_machines.push_back(m);
 			};
 
-			build_short(config.short_option_prefix.view());
-			build_long(config.long_option_prefix.view());
-			if constexpr (config.negated_options_enabled) {
-				build_short(config.negated_short_option_prefix.view());
-				build_long(config.negated_long_option_prefix.view());
+			build_short(config::short_option_prefix.view());
+			build_long(config::long_option_prefix.view());
+			if constexpr (config::negated_options_enabled) {
+				build_short(config::negated_short_option_prefix.view());
+				build_long(config::negated_long_option_prefix.view());
 			}
 
 			// Alphabet: every character that drives a non-dead transition
@@ -999,11 +1062,11 @@ class OptionParser {
 			auto add_char = [&alphabet](char c) {
 				if (!Helpers::string_contains(alphabet, c)) alphabet.push_back(c);
 			};
-			for (char c : config.short_option_prefix.view()) add_char(c);
-			for (char c : config.long_option_prefix.view()) add_char(c);
-			if constexpr (config.negated_options_enabled) {
-				for (char c : config.negated_short_option_prefix.view()) add_char(c);
-				for (char c : config.negated_long_option_prefix.view()) add_char(c);
+			for (char c : config::short_option_prefix.view()) add_char(c);
+			for (char c : config::long_option_prefix.view()) add_char(c);
+			if constexpr (config::negated_options_enabled) {
+				for (char c : config::negated_short_option_prefix.view()) add_char(c);
+				for (char c : config::negated_long_option_prefix.view()) add_char(c);
 			}
 			for (const auto& opt : options) {
 				if (opt.canBeParsedByShortOption()) add_char(opt.shortOption);
@@ -1041,3 +1104,5 @@ class OptionParser {
 };
 
 } // namespace GXGetOpt
+
+#endif // GXGETOPT_H_

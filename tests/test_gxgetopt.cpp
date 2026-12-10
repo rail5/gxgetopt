@@ -51,12 +51,48 @@ struct ArgumentVector {
 	int size() const { return static_cast<int>(argv.size()); }
 };
 
+template <class T>
+bool throws_logic_error(T&& fn) {
+	try {
+		fn();
+		return false;
+	} catch (const std::logic_error&) {
+		return true;
+	} catch (...) {
+		return false;
+	}
+}
+
+template <class Parser>
+void check_pair_remaining_args(Parser& parser, const std::vector<std::string>& expected, std::string_view testName) {
+	auto result = parser.template getRemainingArgs<std::pair<int, const char* const*>>();
+	std::vector<std::string> values;
+	for (int i = 0; i < result.first; ++i) values.emplace_back(result.second[i]);
+	check(values == expected, testName, "argc/argv result did not contain the remaining arguments");
+}
+
+template <class Parser>
+void check_char_span_remaining_args(Parser& parser, const std::vector<std::string>& expected, std::string_view testName) {
+	auto result = parser.template getRemainingArgs<std::span<const char* const>>();
+	std::vector<std::string> values;
+	for (const char* arg : result) values.emplace_back(arg);
+	check(values == expected, testName, "char span result did not contain the remaining arguments");
+}
+
+template <class Parser>
+void check_string_view_span_remaining_args(Parser& parser, const std::vector<std::string>& expected, std::string_view testName) {
+	auto result = parser.template getRemainingArgs<std::span<const std::string_view>>();
+	std::vector<std::string> values;
+	for (std::string_view arg : result) values.emplace_back(arg);
+	check(values == expected, testName, "string_view span result did not contain the remaining arguments");
+}
+
 void test_short_options() {
 	using Parser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'a', "alpha", "Enable alpha">{},
-		GXGetOpt::Option<'b', "beta", "Beta value", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
-		GXGetOpt::Option<'c', "color", "Optional color", "color", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Enable alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta value", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">,
+		GXGetOpt::Option<'c', "color", "Optional color", GXGetOpt::ArgumentRequirement::OptionalArgument, "color">
 	>;
 
 	Parser parser;
@@ -105,10 +141,10 @@ void test_short_options() {
 
 void test_long_options() {
 	using Parser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'a', "alpha", "Alpha">{},
-		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
-		GXGetOpt::Option<'c', "color", "Color", "color", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">,
+		GXGetOpt::Option<'c', "color", "Color", GXGetOpt::ArgumentRequirement::OptionalArgument, "color">
 	>;
 
 	Parser parser;
@@ -146,9 +182,9 @@ void test_long_options() {
 
 void test_negation() {
 	using Parser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<"/", "!", true, "+", "~">{},
-		GXGetOpt::Option<'a', "alpha", "Alpha">{},
-		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+		GXGetOpt::ParserCFG<"/", "!", true, "+", "~">,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">
 	>;
 
 	Parser parser;
@@ -170,8 +206,8 @@ void test_negation() {
 		"unexpected event sequence");
 
 	using GCCOuter = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'W', "", "Warning control", "warning", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'W', "", "Warning control", GXGetOpt::ArgumentRequirement::RequiredArgument, "warning">
 	>;
 
 	GCCOuter warningParser;
@@ -179,8 +215,8 @@ void test_negation() {
 	warningParser.setInputSource(warningArgs.size(), warningArgs.data());
 
 	using WarningName = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<"+", "", true, "+-", "no-">{},
-		GXGetOpt::Option<1001, "unused-variable", "Unused variable warning">{}
+		GXGetOpt::ParserCFG<"+", "", true, "+-", "no-">,
+		GXGetOpt::Option<1001, "unused-variable", "Unused variable warning">
 	>;
 
 	int warningNames = 0;
@@ -210,9 +246,9 @@ void test_negation() {
 
 void test_non_option_arguments() {
 	using Parser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'a', "alpha", "Alpha">{},
-		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">
 	>;
 
 	Parser parser;
@@ -252,10 +288,10 @@ void test_non_option_arguments() {
 
 void test_help_formatting() {
 	using Parser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'h', "help", "Show all help information">{},
-		GXGetOpt::Option<'o', "output", "Write the result to a named file", "file", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
-		GXGetOpt::Option<'p', "profile", "Choose a profile", "name", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'h', "help", "Show all help information">,
+		GXGetOpt::Option<'o', "output", "Write the result to a named file", GXGetOpt::ArgumentRequirement::RequiredArgument, "file">,
+		GXGetOpt::Option<'p', "profile", "Choose a profile", GXGetOpt::ArgumentRequirement::OptionalArgument, "name">
 	>;
 
 	Parser parser;
@@ -271,7 +307,7 @@ void test_help_formatting() {
 		"missing expected description");
 
 	GXGetOpt::OptionView view{GXGetOpt::Option<'x', "extraordinary", "An intentionally unusually-long-description-for-wrapping",
-		"argument", GXGetOpt::ArgumentRequirement::RequiredArgument>{}};
+		GXGetOpt::ArgumentRequirement::RequiredArgument, "argument">{}};
 	auto lines = view.formatDescriptionLines(4, 20);
 	check(!lines.empty() && lines.size() >= 2,
 		"help formatting: adversarial narrow width and long unbroken word",
@@ -299,10 +335,10 @@ struct NormalizedEvent {
 
 void test_getopt_long_parity() {
 	using GXParser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'a', "alpha", "Alpha">{},
-		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
-		GXGetOpt::Option<'c', "color", "Color", "color", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">,
+		GXGetOpt::Option<'c', "color", "Color", GXGetOpt::ArgumentRequirement::OptionalArgument, "color">
 	>;
 
 	const option longOptions[] = {
@@ -450,9 +486,9 @@ void test_getopt_long_parity() {
 
 void test_error_handling() {
 	using Parser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'r', "required", "Required", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
-		GXGetOpt::Option<'o', "optional", "Optional", "value", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'r', "required", "Required", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">,
+		GXGetOpt::Option<'o', "optional", "Optional", GXGetOpt::ArgumentRequirement::OptionalArgument, "value">
 	>;
 
 	Parser missingShort;
@@ -490,9 +526,9 @@ void test_error_handling() {
 
 void test_input_source_types() {
 	using Parser = GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG<>{},
-		GXGetOpt::Option<'a', "alpha", "Alpha">{},
-		GXGetOpt::Option<'b', "beta", "Beta", "value", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">
 	>;
 
 	ArgumentVector argvArgs{"program", "-a", "--beta=value", "tail"};
@@ -529,6 +565,95 @@ void test_input_source_types() {
 		"input source: span<const string_view>", "-a and --beta=value were not both parsed");
 }
 
+void test_remaining_args() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">
+	>;
+
+	// argc/argv input source
+	{
+		ArgumentVector unparsed{"program", "-a", "tail"};
+		Parser none;
+		none.setInputSource(unparsed.size(), unparsed.data());
+		check_pair_remaining_args(none, {"-a", "tail"}, "remaining args: argc/argv, none parsed");
+		check(throws_logic_error([&] { (void)none.getRemainingArgs<std::span<const char* const>>(); }),
+			"remaining args: argc/argv rejects char span", "expected std::logic_error");
+		check(throws_logic_error([&] { (void)none.getRemainingArgs<std::span<const std::string_view>>(); }),
+			"remaining args: argc/argv rejects string_view span", "expected std::logic_error");
+
+		ArgumentVector partial{"program", "-a", "tail"};
+		Parser some;
+		some.setInputSource(partial.size(), partial.data());
+		(void)some.next();
+		check_pair_remaining_args(some, {"tail"}, "remaining args: argc/argv, some parsed");
+
+		ArgumentVector complete{"program", "-a"};
+		Parser all;
+		all.setInputSource(complete.size(), complete.data());
+		(void)all.next();
+		check_pair_remaining_args(all, {}, "remaining args: argc/argv, all parsed");
+
+		Parser unset;
+		check(throws_logic_error([&] { (void)unset.getRemainingArgs<std::pair<int, const char* const*>>(); }),
+			"remaining args: unset source rejects argc/argv", "expected std::logic_error");
+		check(throws_logic_error([&] { (void)unset.getRemainingArgs<std::span<const char* const>>(); }),
+			"remaining args: unset source rejects char span", "expected std::logic_error");
+		check(throws_logic_error([&] { (void)unset.getRemainingArgs<std::span<const std::string_view>>(); }),
+			"remaining args: unset source rejects string_view span", "expected std::logic_error");
+	}
+
+	// span<const char*> input source
+	{
+		std::array<const char*, 2> unparsedArgs{"-a", "tail"};
+		std::array<const char*, 2> partialArgs{"-a", "tail"};
+		std::array<const char*, 1> completeArgs{"-a"};
+
+		Parser none;
+		none.setInputSource(std::span<const char*>(unparsedArgs));
+		check_char_span_remaining_args(none, {"-a", "tail"}, "remaining args: char span, none parsed");
+		check(throws_logic_error([&] { (void)none.getRemainingArgs<std::pair<int, const char* const*>>(); }),
+			"remaining args: char span rejects argc/argv", "expected std::logic_error");
+		check(throws_logic_error([&] { (void)none.getRemainingArgs<std::span<const std::string_view>>(); }),
+			"remaining args: char span rejects string_view span", "expected std::logic_error");
+
+		Parser some;
+		some.setInputSource(std::span<const char*>(partialArgs));
+		(void)some.next();
+		check_char_span_remaining_args(some, {"tail"}, "remaining args: char span, some parsed");
+
+		Parser all;
+		all.setInputSource(std::span<const char*>(completeArgs));
+		(void)all.next();
+		check_char_span_remaining_args(all, {}, "remaining args: char span, all parsed");
+	}
+
+	// span<const string_view> input source
+	{
+		std::array<std::string_view, 2> unparsedArgs{"-a", "tail"};
+		std::array<std::string_view, 2> partialArgs{"-a", "tail"};
+		std::array<std::string_view, 1> completeArgs{"-a"};
+
+		Parser none;
+		none.setInputSource(std::span<const std::string_view>(unparsedArgs));
+		check_string_view_span_remaining_args(none, {"-a", "tail"}, "remaining args: string_view span, none parsed");
+		check(throws_logic_error([&] { (void)none.getRemainingArgs<std::pair<int, const char* const*>>(); }),
+			"remaining args: string_view span rejects argc/argv", "expected std::logic_error");
+		check(throws_logic_error([&] { (void)none.getRemainingArgs<std::span<const char* const>>(); }),
+			"remaining args: string_view span rejects char span", "expected std::logic_error");
+
+		Parser some;
+		some.setInputSource(std::span<const std::string_view>(partialArgs));
+		(void)some.next();
+		check_string_view_span_remaining_args(some, {"tail"}, "remaining args: string_view span, some parsed");
+
+		Parser all;
+		all.setInputSource(std::span<const std::string_view>(completeArgs));
+		(void)all.next();
+		check_string_view_span_remaining_args(all, {}, "remaining args: string_view span, all parsed");
+	}
+}
+
 } // namespace
 
 int main() {
@@ -552,6 +677,7 @@ int main() {
 	run("getopt_long parity", test_getopt_long_parity);
 	run("error handling", test_error_handling);
 	run("input sources", test_input_source_types);
+	run("remaining args", test_remaining_args);
 
 	std::cout << passed << " checks passed; " << failures << " checks failed.\n";
 	return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -31,10 +31,10 @@ More complete API documentation is TBD.
 
 int main(int argc, char* argv[]) {
 	GXGetOpt::OptionParser<
-		GXGetOpt::ParserCFG{},
-		GXGetOpt::Option<'h', "help", "Display this help message">{},
-		GXGetOpt::Option<'x', "set-x", "Set the value of x", "arg", GXGetOpt::ArgumentRequirement::OptionalArgument>{},
-		GXGetOpt::Option<'o', "output", "Output file", "file", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'h', "help", "Display this help message">,
+		GXGetOpt::Option<'x', "set-x", "Set the value of x", GXGetOpt::OptionalArgument, "arg">,
+		GXGetOpt::Option<'o', "output", "Output file", GXGetOpt::RequiredArgument, "file">
 	> parser;
 
 	parser.setInputSource(argc, argv);
@@ -71,9 +71,9 @@ int main(int argc, char* argv[]) {
 ```cpp
 // ...
 GXGetOpt::OptionParser<
-	GXGetOpt::ParserCFG<"/", "//">{},
-	GXGetOpt::Option<'h', "help", "Display this help message">{},
-	GXGetOpt::Option<'x', "set-x", "Set the value of x", "arg", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+	GXGetOpt::ParserCFG<"/", "//">,
+	GXGetOpt::Option<'h', "help", "Display this help message">,
+	GXGetOpt::Option<'x', "set-x", "Set the value of x", GXGetOpt::OptionalArgument, "arg">
 > parser;
 ```
 
@@ -84,9 +84,9 @@ Under this configuration, the parser will recognize `/h` and `//help` as the hel
 ```cpp
 // ...
 GXGetOpt::OptionParser<
-	GXGetOpt::ParserCFG<"-", "--", true, "+", "++">{},
-	GXGetOpt::Option<'h', "help", "Display this help message">{},
-	GXGetOpt::Option<'x', "set-x", "Set the value of x", "arg", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+	GXGetOpt::ParserCFG<"-", "--", true, "+", "++">,
+	GXGetOpt::Option<'h', "help", "Display this help message">,
+	GXGetOpt::Option<'x', "set-x", "Set the value of x", GXGetOpt::OptionalArgument, "arg">
 > parser;
 ```
 
@@ -99,18 +99,18 @@ This may be useful, e.g., for flag-based options where the user can explicitly e
 ```cpp
 // Outer parser: recognizes -W...
 GXGetOpt::OptionParser<
-    GXGetOpt::ParserCFG{},
-    GXGetOpt::Option<'W', "warning", "Set a warning option", "warning_option", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
-    GXGetOpt::Option<'h', "help", "Display this help message">{}
+    GXGetOpt::ParserCFG<>,
+    GXGetOpt::Option<'W', "warning", "Set a warning option", GXGetOpt::RequiredArgument, "warning_option">,
+    GXGetOpt::Option<'h', "help", "Display this help message">
 > main_parser;
 
 // Inner parser: recognizes argument to -W
 // e.g., -Wunused-variable, -Wno-unused-variable, -Werror=unused-variable
 GXGetOpt::OptionParser<
-    GXGetOpt::ParserCFG<"-", "", true, "+", "no-">{},
-    GXGetOpt::Option<1001, "unused-variable", "Enable/disable unused variable warnings">{},
-    GXGetOpt::Option<1002, "error", "Enable/disable treating warnings as errors", "warning_option", GXGetOpt::ArgumentRequirement::OptionalArgument>{},
-    GXGetOpt::Option<1003, "help", "Display this help message">{}
+    GXGetOpt::ParserCFG<"-", "", true, "+", "no-">,
+    GXGetOpt::Option<1001, "unused-variable", "Enable/disable unused variable warnings">,
+    GXGetOpt::Option<1002, "error", "Enable/disable treating warnings as errors", GXGetOpt::OptionalArgument, "warning_option">,
+    GXGetOpt::Option<1003, "help", "Display this help message">
 > warning_parser;
 
 auto handle_warning_option = [&warning_parser](std::string_view arg) {
