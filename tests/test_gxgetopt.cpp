@@ -51,11 +51,6 @@ struct ArgumentVector {
 	int size() const { return static_cast<int>(argv.size()); }
 };
 
-std::string quoted(std::optional<std::string_view> value) {
-	if (!value) return "<none>";
-	return std::string("'") + std::string(*value) + "'";
-}
-
 void test_short_options() {
 	using Parser = GXGetOpt::OptionParser<
 		GXGetOpt::ParserCFG<>{},
@@ -322,7 +317,7 @@ void test_getopt_long_parity() {
 		{"--alpha"}, {"--alp"}, {"--beta=BLUE"}, {"--beta", "BLUE"}, {"--color=RED"}, {"--color="}, {"plain"}
 	};
 
-	int parityCases = 0;
+	std::size_t parityCases = 0;
 	for (const auto& tokenCase : cases) {
 		std::vector<std::string> storage{"program"};
 		storage.insert(storage.end(), tokenCase.begin(), tokenCase.end());
