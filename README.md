@@ -184,9 +184,9 @@ The idea behind GXGetOpt is the following:
 
 Crucially, the set $G'$ is also totally describable, and the GXGetOpt parser generator is intended to be a complete parser generator for $G'$.
 
-It is not the goal that GXGetOpt be itself a "superset" of `getopt_long`, but that the set of grammars which it parses should be a superset of the set of grammars which `getopt_long` parses. That is, the **interface** of GXGetOpt is not intended to be directly compatible with the interface of `getopt_long`.
+It is not the goal that GXGetOpt be itself a "superset" of `getopt_long`, but that the set of grammars which it parses should be a superset of the set of grammars which `getopt_long` parses. That is, the **programming interface** of GXGetOpt is not intended to be directly compatible with the programming interface of `getopt_long`. The *user-facing interface* is the grammar.
 
-Likewise we do not consider the "behavior" of `getopt_long` to be important to replicate, insofar as that behavior is not *parsing* behavior. For example, how `getopt_long` responds to unrecognized options, or how it handles the end-of-options marker, is not considered to be part of the grammar which it parses, but a part of the set of semantic actions which it performs while parsing. These semantic actions are not part of the grammar, and are not necessarily replicated by GXGetOpt.
+Likewise we do not consider the "behavior" of `getopt_long` to be important to replicate, insofar as that behavior is not *parsing* behavior. For example, how `getopt_long` responds to unrecognized options, or how it handles the end-of-options marker, is not considered to be part of the grammar which it parses, but a part of the set of semantic actions which it performs while parsing. These semantic actions are not part of the grammar, and are not necessarily replicated by GXGetOpt, although these behaviors can be implemented by an application which uses GXGetOpt if desired.
 
 By default, GXGetOpt behaves very similarly to `getopt_long` with the `RETURN_IN_ORDER` flag enabled (although there is the slight difference that `getopt_long` simply "quits" when it reaches the end-of-options marker, while GXGetOpt continues to return non-option arguments until the end of the input is reached).
 
