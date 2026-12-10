@@ -162,6 +162,9 @@ FixedString(const char (&)[N]) -> FixedString<N>;
 
 } // namespace Helpers
 
+/**
+ * @brief Represents the requirement of an argument for an option.
+ */
 enum class ArgumentRequirement : std::uint8_t {
 	NoArgument = 0,
 	RequiredArgument = 1,
@@ -172,6 +175,15 @@ static constexpr ArgumentRequirement NoArgument = ArgumentRequirement::NoArgumen
 static constexpr ArgumentRequirement RequiredArgument = ArgumentRequirement::RequiredArgument;
 static constexpr ArgumentRequirement OptionalArgument = ArgumentRequirement::OptionalArgument;
 
+/**
+ * @brief A compile-time option definition
+ *
+ * @tparam short_opt The short option character, or otherwise a unique *positive* integer value to identify the option. Must be greater than 0. Negative numbers and 0 are reserved for special cases in ParsedOption.
+ * @tparam long_opt The long option string, or an empty string if no long option is desired. Must not contain '=' character.
+ * @tparam description The description of the option, used for help text.
+ * @tparam arg_requirement The requirement of an argument for the option. Can be NoArgument, RequiredArgument, or OptionalArgument.
+ * @tparam placeholder_text The placeholder text for the argument, used for help text. Defaults to "arg".
+ */
 template <
 	int short_opt,
 	Helpers::FixedString long_opt,
@@ -194,6 +206,9 @@ struct Option {
 	static_assert(shortOption > 0, "Short option must be greater than 0. Negative numbers and 0 are reserved for special cases in ParsedOption.");
 };
 
+/**
+ * @brief Special sentinel values for ParsedOption::shortOption to indicate special cases.
+ */
 enum Sentinel : std::int8_t {
 	NonOptionArgument = 0,
 	EndOfOptions = -1,
@@ -353,16 +368,48 @@ struct OptionView {
 	}
 };
 
+/**
+ * @brief An option parsed from the command line, with its associated argument (if any) and other metadata.
+ */
 class ParsedOption {
 	public:
 		ParsedOption() = delete;
 		ParsedOption(int shortOpt, std::string_view receivedOpt, bool negated, std::optional<std::string_view> arg = std::nullopt)
 			: shortOption(shortOpt), receivedOption(receivedOpt), argument(arg), negated(negated) {}
 
+		/**
+		 * @brief Get the short option character or unique integer value that identifies this option.
+		 *
+		 * This may be any one of the Sentinel values if the option is a special case (e.g., a non-option argument, end of options, missing required argument, or unrecognized option).
+		 *
+		 * @return int The short option character (if it was a short option) or the unique integer value (if a long-only option).
+		 */
 		int getShortOption() const { return shortOption; }
+
+		/**
+		 * @brief Get the actual string that was parsed for this option, which may have been the short option or the long option.
+		 *
+		 * @return std::string_view The actual option string that was parsed for this option.
+		 */
 		std::string_view getParsedOptionString() const { return receivedOption; }
+
+		/**
+		 * @brief Get the argument received for this option, if any.
+		 *
+		 * @return const std::optional<std::string_view>& The argument received for this option, or std::nullopt if no argument was provided.
+		 * @note If the option does not accept an argument, this will always be std::nullopt.
+		 * @note If option requires an argument, this will never be std::nullopt. Missing required arguments are indicated by the shortOption being Sentinel::MissingRequiredArgument, not the actual option's shortOption.
+		 */
 		const std::optional<std::string_view>& getArgument() const { return argument; }
 		bool hasArgument() const { return argument.has_value(); }
+
+		/**
+		 * @brief Check if this option was negated (i.e., specified with a "negated" prefix).
+		 * This check is only meaningful if the parser is configured to support negated options.
+		 *
+		 * @return true if the option was negated, false otherwise.
+		 * @note If the parser is not configured to support negated options, this will always return false.
+		 */
 		bool isNegated() const { return negated; }
 
 		bool isNonOptionArgument() const { return shortOption == Sentinel::NonOptionArgument; }
@@ -382,6 +429,15 @@ class ParsedOption {
 		bool negated = false;
 };
 
+/**
+ * @brief Configuration for the OptionParser, specifying the prefixes for short and long options, as well as whether negated options are enabled and their prefixes.
+ *
+ * @tparam ShortPrefix The prefix for short options (default is "-").
+ * @tparam LongPrefix The prefix for long options (default is "--").
+ * @tparam negatedOptionsEnabled Whether negated options are enabled (default is false).
+ * @tparam negated_ShortPrefix The prefix for negated short options (default is "+").
+ * @tparam negated_LongPrefix The prefix for negated long options (default is "++").
+ */
 template <
 	Helpers::FixedString ShortPrefix = "-",
 	Helpers::FixedString LongPrefix = "--",
@@ -418,28 +474,71 @@ concept parser_cfg_like = requires {
 	std::remove_cvref_t<T>::negated_long_option_prefix;
 };
 
+/**
+ * @brief A command-line option parser with compile-time configuration and option definitions.
+ *
+ * @tparam config The configuration for the parser, specifying option prefixes and negation behavior.
+ * @tparam Options The compile-time option definitions that the parser recognizes.
+ */
 template <parser_cfg_like config, option_like... Options>
 class OptionParser {
 	public:
+		/**
+		 * @brief Set the input source for the parser, typically from the command-line arguments.
+		 *
+		 * @param argc The number of command-line arguments.
+		 * @param argv The array of command-line argument strings.
+		 * @param skip_argv0 Whether to skip the first argument (typically the program name) when parsing options. Defaults to true.
+		 * @note This function resets the parser state and prepares it to parse the provided arguments.
+		 */
 		void setInputSource(int argc, const char* const* argv, bool skip_argv0 = true) {
 			input_source = std::pair<int, const char* const*>(argc, argv);
 			clearState();
 			calculateMaxIndex();
 			if (skip_argv0) nextArg();
 		}
+
+		/**
+		 * @brief Set the input source for the parser using a span of argument strings.
+		 *
+		 * @param args A span of argument strings to be parsed.
+		 * @note This function resets the parser state and prepares it to parse the provided arguments.
+		 */
 		void setInputSource(std::span<const char* const> args) {
 			input_source = args;
 			clearState();
 			calculateMaxIndex();
 		}
+
+		/**
+		 * @brief Set the input source for the parser using a span of string views.
+		 *
+		 * @param args A span of string views representing the arguments to be parsed.
+		 * @note This function resets the parser state and prepares it to parse the provided arguments.
+		 */
 		void setInputSource(std::span<const std::string_view> args) {
 			input_source = args;
 			clearState();
 			calculateMaxIndex();
 		}
 
+		/**
+		 * @brief Get the help string generated from the option definitions and parser configuration.
+		 * The help string is generated and pre-formatted at compile-time, so this function simply returns a view of the pre-generated string.
+		 *  - Lines wrap at column 80
+		 *  - Option descriptions are aligned
+		 *  - Short and long options are displayed with their *non-negated* prefixes
+		 *  - Argument requirements are indicated with angle brackets for required arguments and square brackets for optional arguments
+		 * The help string is suitable for direct output to the console or other text-based interfaces.
+		 * @return constexpr std::string_view The pre-generated and pre-formatted help string for the parser.
+		 */
 		constexpr std::string_view getHelpString() const { return help_string.view(); }
 
+		/**
+		 * @brief Parse the next option from the input source.
+		 *
+		 * @return ParsedOption The next parsed option, or a sentinel value indicating the end of options or an error condition.
+		 */
 		ParsedOption next() {
 			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
 
