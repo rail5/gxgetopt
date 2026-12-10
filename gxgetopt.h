@@ -537,8 +537,10 @@ class OptionParser {
 		/**
 		 * @brief Parse the next option from the input source.
 		 *
+		 * @tparam parseNegations Whether to parse negated options. Defaults to true. If set to false, negated options will be treated as unrecognized options. Only meaningful if negated options are enabled in the parser configuration.
 		 * @return ParsedOption The next parsed option, or a sentinel value indicating the end of options or an error condition.
 		 */
+		template <bool parseNegations = true>
 		ParsedOption next() {
 			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
 
@@ -561,6 +563,7 @@ class OptionParser {
 				// The prefix being used is the longest one that matches the start of the current argument.
 				for (const auto& [prefix, type] : prefixes) {
 					// The prefixes array is sorted by length in descending order, so the first match will be the longest one.
+					if constexpr (!parseNegations) { if (is_negated_prefix(type)) continue; }
 					if (current.starts_with(prefix)) {
 						current_prefix_type = type;
 						current_short_option_index = prefix.length();
