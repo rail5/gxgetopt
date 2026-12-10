@@ -286,6 +286,35 @@ void test_non_option_arguments() {
 		"the marker should not be reported, and following arguments should be non-options");
 }
 
+void test_end_of_options_edge_cases() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">
+	>;
+
+	ArgumentVector emptyAfterMarker{"program", "--", ""};
+	Parser emptyParser;
+	emptyParser.setInputSource(emptyAfterMarker.size(), emptyAfterMarker.data());
+	auto emptyResult = emptyParser.next();
+	check(emptyResult.isNonOptionArgument()
+		&& emptyResult.hasArgument()
+		&& *emptyResult.getArgument() == "",
+		"end-of-options: empty argument after marker",
+		"empty argument must be returned as a non-option, not as an unrecognized option");
+	check(emptyParser.next().isEndOfOptions(),
+		"end-of-options: empty argument after marker terminates parsing");
+
+	ArgumentVector finalMarker{"program", "--"};
+	Parser markerParser;
+	markerParser.setInputSource(finalMarker.size(), finalMarker.data());
+	check(markerParser.next().isEndOfOptions(),
+		"end-of-options: marker is final argument",
+		"parsing must end without reading past the input bounds");
+	check(markerParser.next().isEndOfOptions(),
+		"end-of-options: repeated parse after final marker",
+		"repeated calls must continue to return end-of-options");
+}
+
 void test_help_formatting() {
 	using Parser = GXGetOpt::OptionParser<
 		GXGetOpt::ParserCFG<>,
@@ -673,6 +702,7 @@ int main() {
 	run("long options", test_long_options);
 	run("negation", test_negation);
 	run("non-option arguments", test_non_option_arguments);
+	run("end-of-options edge cases", test_end_of_options_edge_cases);
 	run("help formatting", test_help_formatting);
 	run("getopt_long parity", test_getopt_long_parity);
 	run("error handling", test_error_handling);

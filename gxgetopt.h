@@ -532,7 +532,7 @@ class OptionParser {
 		 * The help string is suitable for direct output to the console or other text-based interfaces.
 		 * @return constexpr std::string_view The pre-generated and pre-formatted help string for the parser.
 		 */
-		constexpr std::string_view getHelpString() const { return help_string.view(); }
+		static constexpr std::string_view getHelpString() { return help_string.view(); }
 
 		/**
 		 * @brief Parse the next option from the input source.
@@ -554,6 +554,7 @@ class OptionParser {
 				nextArg();
 				force_nonoption_arg_parse = true;
 				current = fetchCurrentArg();
+				if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
 			}
 
 			std::string_view full_input = current;
@@ -575,7 +576,7 @@ class OptionParser {
 
 			bool negated = is_negated_prefix(current_prefix_type);
 
-			if (current.empty()) {
+			if (current.empty() && !force_nonoption_arg_parse) {
 				// This is an option prefix with no option following it, which is invalid.
 				nextArg();
 				return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
@@ -801,6 +802,7 @@ class OptionParser {
 		}
 
 		std::string_view fetchCurrentArg() const {
+			if (current_index >= max_index) return "";
 			if (std::holds_alternative<std::pair<int, const char* const*>>(input_source)) {
 				return std::string_view(std::get<std::pair<int, const char* const*>>(input_source).second[current_index]);
 			}
