@@ -5,9 +5,8 @@
 
 #pragma once
 
-// Throw a compiler error if the C++ version is less than C++23
-#if __cplusplus < 202302L
-#error "gxgetopt.h requires C++23 or later"
+#if __cplusplus < 202002L
+#error "gxgetopt.h requires C++20 or later"
 #endif
 
 #include <algorithm>
@@ -27,6 +26,29 @@
 namespace GXGetOpt {
 
 namespace Helpers {
+
+#if __cplusplus >= 202302L
+template <class T>
+constexpr bool vector_contains(const std::vector<T>& vec, const T& value) {
+	return std::ranges::contains(vec, value);
+}
+
+constexpr bool string_contains(const std::string& str, char c) {
+	return str.contains(c);
+}
+#else
+template <class T>
+constexpr bool vector_contains(const std::vector<T>& vec, const T& value) {
+	for (const auto& elem : vec) {
+		if (elem == value) return true;
+	}
+	return false;
+}
+
+constexpr bool string_contains(const std::string& str, char c) {
+	return str.find(c) != std::string::npos;
+}
+#endif
 
 constexpr bool is_whitespace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
 constexpr bool is_whitespace_but_not_newline(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v'; }
@@ -827,8 +849,8 @@ class OptionParser {
 						return State{State::Kind::MatchingPrefix, s.prefix_position + 1};
 					case State::Kind::Scanning:
 					case State::Kind::AfterFlag:
-						if (std::ranges::contains(argument_takers, c)) return State{State::Kind::AfterArgumentTaker};
-						if (std::ranges::contains(flags, c)) return State{State::Kind::AfterFlag};
+						if (Helpers::vector_contains(argument_takers, c)) return State{State::Kind::AfterArgumentTaker};
+						if (Helpers::vector_contains(flags, c)) return State{State::Kind::AfterFlag};
 						return State{State::Kind::Dead};
 				}
 				return State{State::Kind::Dead}; // Probably needlessly defensive
@@ -931,7 +953,7 @@ class OptionParser {
 					StateB next_b = b.step(current.second, c);
 					if (b.isDead(next_b)) continue;
 					Pair next{next_a, next_b};
-					if (!std::ranges::contains(visited, next)) {
+					if (!Helpers::vector_contains(visited, next)) {
 						visited.push_back(next);
 						frontier.push_back(next);
 					}
@@ -975,7 +997,7 @@ class OptionParser {
 			// Alphabet: every character that drives a non-dead transition
 			std::string alphabet;
 			auto add_char = [&alphabet](char c) {
-				if (!std::ranges::contains(alphabet, c)) alphabet.push_back(c);
+				if (!Helpers::string_contains(alphabet, c)) alphabet.push_back(c);
 			};
 			for (char c : config.short_option_prefix.view()) add_char(c);
 			for (char c : config.long_option_prefix.view()) add_char(c);

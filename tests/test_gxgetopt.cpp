@@ -260,13 +260,13 @@ void test_help_formatting() {
 
 	Parser parser;
 	std::string help(parser.getHelpString());
-	check(help.contains("  -h, --help")
-		&& help.contains("  -o, --output <file>")
-		&& help.contains("  -p, --profile[=name]"),
+	check(help.find("  -h, --help") != std::string::npos
+		&& help.find("  -o, --output <file>") != std::string::npos
+		&& help.find("  -p, --profile[=name]") != std::string::npos,
 		"help formatting: representative labels and argument placeholders",
 		"missing expected label");
-	check(help.contains("Show all help information")
-		&& help.contains("Write the result"),
+	check(help.find("Show all help information") != std::string::npos
+		&& help.find("Write the result") != std::string::npos,
 		"help formatting: representative descriptions",
 		"missing expected description");
 

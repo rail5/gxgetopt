@@ -6,7 +6,7 @@ See the Design section for an explanation of what is meant by "generalized."
 
 ## What is it?
 
-GXGetOpt is a C++23, header-only, cross-platform, compile-time-configured command-line option parser.
+GXGetOpt is a C++20, header-only, cross-platform, compile-time-configured command-line option parser.
 
 The default configuration parses like `getopt_long` (the test suite covers `getopt_long` parity).
 
