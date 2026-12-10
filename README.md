@@ -97,58 +97,80 @@ This may be useful, e.g., for flag-based options where the user can explicitly e
 ### Case 4: GCC-style nested option parsers
 
 ```cpp
-// ...
+// Outer parser: recognizes -W...
 GXGetOpt::OptionParser<
-	GXGetOpt::ParserCFG{},
-	GXGetOpt::Option<'W', "warning", "Set a warning option", "warning_option", GXGetOpt::ArgumentRequirement::RequiredArgument>{}
+    GXGetOpt::ParserCFG{},
+    GXGetOpt::Option<'W', "warning", "Set a warning option", "warning_option", GXGetOpt::ArgumentRequirement::RequiredArgument>{},
+    GXGetOpt::Option<'h', "help", "Display this help message">{}
 > main_parser;
 
+// Inner parser: recognizes argument to -W
+// e.g., -Wunused-variable, -Wno-unused-variable, -Werror=unused-variable
 GXGetOpt::OptionParser<
-	GXGetOpt::ParserCFG<"-", "", true, "+", "no-">{},
-	GXGetOpt::Option<1001, "unused-variable", "Enable/disable unused variable warnings">{},
-	GXGetOpt::Option<1002, "error", "Enable/disable treating warnings as errors", "warning_option", GXGetOpt::ArgumentRequirement::OptionalArgument>{}
+    GXGetOpt::ParserCFG<"-", "", true, "+", "no-">{},
+    GXGetOpt::Option<1001, "unused-variable", "Enable/disable unused variable warnings">{},
+    GXGetOpt::Option<1002, "error", "Enable/disable treating warnings as errors", "warning_option", GXGetOpt::ArgumentRequirement::OptionalArgument>{},
+    GXGetOpt::Option<1003, "help", "Display this help message">{}
 > warning_parser;
+
+auto handle_warning_option = [&warning_parser](std::string_view arg) {
+    warning_parser.setInputSource({&arg, 1});
+    auto opt = warning_parser.next();
+    switch (opt.getShortOption()) {
+        case 1001:
+            std::cout << (opt.isNegated() ? "Disabling" : "Enabling") << " unused variable warnings\n";
+            break;
+        case 1002: {
+            std::string_view warning_option = opt.getArgument().value_or("all");
+            std::cout << (opt.isNegated() ? "Disabling" : "Enabling") << " warnings as errors for: " << warning_option << '\n';
+            break;
+        }
+        case 1003:
+            std::cout << "Each option can be prefixed with 'no-' to disable it.\n"
+              << "Warning options:\n"
+              << warning_parser.getHelpString();
+            break;
+        default:
+        case GXGetOpt::Sentinel::UnrecognizedOption:
+            std::cout << "Unknown warning option: " << opt.getParsedOptionString() << '\n';
+            break;
+    }
+};
 
 main_parser.setInputSource(argc, argv);
 
 while (auto opt = main_parser.next()) {
-  switch (opt.getShortOption()) {
-    case 'W': {
-      auto arg = opt.getArgument().value();
-      std::span<std::string_view> warning_args(&arg, 1);
-      warning_parser.setInputSource(warning_args);
-      while (auto warning_opt = warning_parser.next()) {
-        switch (warning_opt.getShortOption()) {
-          case 1001:
-            if (warning_opt.isNegated()) {
-              std::cout << "Disabling unused variable warnings\n";
-            } else {
-              std::cout << "Enabling unused variable warnings\n";
-            }
+    switch (opt.getShortOption()) {
+        case 'W':
+            handle_warning_option(opt.getArgument().value());
             break;
-          case 1002: {
-            std::string_view warning_option = warning_opt.getArgument().value_or("all");
-            if (warning_opt.isNegated()) {
-              std::cout << "Disabling warnings as errors for: " << warning_option << '\n';
-            } else {
-              std::cout << "Enabling warnings as errors for: " << warning_option << '\n';
-            }
+        case 'h':
+            std::cout << "Options:\n"
+              << main_parser.getHelpString();
             break;
-          }
-          default:
-            std::cout << "Unknown warning option: " << warning_opt.getParsedOptionString() << '\n';
-            break;
-        }
-      }
-      break;
     }
-  }
 }
 ```
 
 The above configures 2 parsers. The main parser recognizes `-W`, and dispatches its *argument* to the secondary parser.
 
 Under this configuration, the program will recognize `-Wunused-variable` and `-Wno-unused-variable` (to enable or disable, respectively). The program will also recognize `-Werror`, `-Werror=unused-variable`, `-Wno-error=unused-variable`, etc.
+
+Each parser in the above example also automatically generates its own help string at compile-time. The outer parser's help string will be printed on `-h`, and the inner parser's help string will be printed on `-Whelp`.
+
+```
+$ program -h
+Options:
+  -W, --warning <warning_option> Set a warning option
+  -h, --help                     Display this help message
+
+$ program -Whelp
+Each option can be prefixed with 'no-' to disable it.
+Warning options:
+  unused-variable        Enable/disable unused variable warnings
+  error[=warning_option] Enable/disable treating warnings as errors
+  help                   Display this help message
+```
 
 ## Design
 
