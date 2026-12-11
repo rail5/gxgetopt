@@ -128,14 +128,19 @@ void test_short_options() {
 	adversarial.setInputSource(bad.size(), bad.data());
 	std::vector<std::string> badEvents;
 	while (auto opt = adversarial.next()) {
-		std::ostringstream line;
-		line << opt.getShortOption();
-		if (opt.hasArgument()) line << "=" << *opt.getArgument();
-		badEvents.push_back(line.str());
+		if (opt.isNonOptionArgument() && opt.hasArgument()) {
+			badEvents.push_back("N=" + std::string(*opt.getArgument()));
+		} else if (opt.isUnrecognizedOption()) {
+			badEvents.push_back("U=" + std::string(opt.getParsedOptionString()));
+		} else if (opt.isMissingRequiredArgument()) {
+			badEvents.push_back("M=" + std::string(opt.getParsedOptionString()));
+		} else {
+			badEvents.push_back("O=" + std::to_string(opt.getShortOption()));
+		}
 	}
-	check(badEvents == std::vector<std::string>({"0=-", "-3", "-2"}),
+	check(badEvents == std::vector<std::string>({"N=-", "U=x", "M=b"}),
 		"short options: adversarial prefixes and unknown/missing cases",
-		"'-' must be a non-option argument; -x must be unrecognized; -b must report missing argument");
+		"expected exactly non-option '-', then unknown x, then missing arg for b");
 
 	Parser cluster;
 	ArgumentVector clusterArgs{"program", "-ax"};
@@ -414,7 +419,7 @@ void test_help_formatting() {
 }
 
 struct NormalizedEvent {
-	char code;
+	GXGetOpt::ShortOpt code = 0;
 	std::string arg;
 	bool negated = false;
 	bool hasArgument = false;
@@ -483,7 +488,7 @@ std::vector<NormalizedEvent> collect_gnu_events_with_nonoptions(
 				break;
 			}
 			NormalizedEvent event{};
-			event.code = static_cast<char>(result);
+			event.code = static_cast<GXGetOpt::ShortOpt>(result);
 			if (optarg) {
 				event.arg = optarg;
 				event.hasArgument = true;
@@ -498,7 +503,7 @@ std::vector<NormalizedEvent> collect_gnu_events_with_nonoptions(
 		if (consumed > 0 && finalCallAdvanced && nextCursor > 0 && storage[nextCursor - 1] == "--") {
 			for (std::size_t i = nextCursor; i < storage.size(); ++i) {
 				NormalizedEvent event{};
-				event.code = 0;
+				event.code = GXGetOpt::Sentinel::NonOptionArgument;
 				event.arg = storage[i];
 				event.hasArgument = true;
 				event.isNonOption = true;
@@ -509,7 +514,7 @@ std::vector<NormalizedEvent> collect_gnu_events_with_nonoptions(
 
 		if (consumed <= 0) {
 			NormalizedEvent event{};
-			event.code = 0;
+			event.code = GXGetOpt::Sentinel::NonOptionArgument;
 			event.arg = storage[cursor];
 			event.hasArgument = true;
 			event.isNonOption = true;
@@ -556,7 +561,7 @@ void test_getopt_long_parity() {
 		std::vector<NormalizedEvent> gxEvents;
 		while (auto opt = gx.next()) {
 			NormalizedEvent event{};
-			event.code = static_cast<char>(opt.getShortOption());
+			event.code = opt.getShortOption();
 			if (opt.hasArgument()) {
 				event.arg = std::string(*opt.getArgument());
 				event.hasArgument = true;
