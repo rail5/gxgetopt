@@ -1,6 +1,22 @@
 /**
  * Copyright (C) 2026 Andrew S. Rightenburg
  * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * GXGetOpt (Generalized, eXtended GetOpt) is a C++20, header-only, platform-agnostic, compile-time-configured CLI option parser.
+ *
+ * It is viewed as a compile-time parser generator taking configuration and option definitions to produce an efficient runtime parser,
+ * parsing a superset of the grammars recognized by getopt_long, with additional features such as:
+ * - Customizable option prefixes (default "-" and "--")
+ * - Support for negated option prefixes (such as "+" or "no-")
+ * - Compile-time help string generation and formatting
+ * - Compile-time grammar validation (guaranteeing no possible parsing ambiguity)
+ *
+ * The default configuration parses a grammar directly compatible with getopt_long, a familiar syntax for CLI users.
+ *
+ * This is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
  */
 
 #ifndef GXGETOPT_H_
@@ -130,7 +146,7 @@ struct FixedString {
 		}
 		return false;
 	}
-	
+
 	constexpr bool contains(const char* chars) const {
 		return find_first_of(chars) != std::nullopt;
 	}
@@ -141,7 +157,7 @@ struct FixedString {
 	 * A word is defined as a sequence of non-whitespace characters.
 	 *
 	 * The returned pair contains the word as a string_view and the index of the next character after the word.
-	 * 
+	 *
 	 * @param start The index to start searching for the next word.
 	 * @return constexpr std::pair<std::string_view, std::size_t> A pair containing the next word and the index of the next character after the word.
 	 */
