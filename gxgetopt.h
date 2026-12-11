@@ -561,6 +561,7 @@ class OptionParser {
 			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
 
 			std::string_view current = fetchCurrentArg();
+			bool parse_as_nonoption_arg = all_remaining_are_nonoption_args;
 
 			if (current == "--") {
 				// After the "end-of-options" marker, all remaining arguments are treated as non-option arguments,
@@ -568,9 +569,16 @@ class OptionParser {
 				// except that we return these non-option arguments as ParsedOption objects in the parsing loop,
 				// rather than leaving them unprocessed in argv for the user to handle themselves.
 				nextArg();
-				force_nonoption_arg_parse = true;
+				all_remaining_are_nonoption_args = true;
+				parse_as_nonoption_arg = true;
 				current = fetchCurrentArg();
 				if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
+			} else if (current == "-" || current.empty()) {
+				// Explicitly allow '-' as a non-option argument (specified by POSIX),
+				// even if it is a valid prefix.
+				// Likewise, empty arguments are treated as non-option arguments,
+				// even if one of the configured prefixes is an empty string.
+				parse_as_nonoption_arg = true;
 			}
 
 			std::string_view full_input = current;
@@ -592,20 +600,23 @@ class OptionParser {
 
 			bool negated = is_negated_prefix(current_prefix_type);
 
-			if (current.empty() && !force_nonoption_arg_parse) {
+			if (current.empty() && !parse_as_nonoption_arg) {
 				// This is an option prefix with no option following it, which is invalid.
 				nextArg();
 				return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
 			}
 
-			if (is_short_prefix(current_prefix_type) && !force_nonoption_arg_parse) {
+			if (is_short_prefix(current_prefix_type) && !parse_as_nonoption_arg) {
 				char c = current[0];
 				// binary search for the short option in the sorted array of short options
 				auto it = std::lower_bound(short_opts.begin(), short_opts.end(), c, [](const auto& pair, char ch) { return pair.first < ch; });
 				if (it == short_opts.end() || it->first != c) {
 					// Unrecognized short option
-					nextArg();
-					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
+					// If we're inside a short option cluster, parsing should continue with the next character in the cluster,
+					// otherwise, we should move on to the next argument.
+					if (current_short_option_index + 1 < full_input.length()) current_short_option_index++;
+					else nextArg();
+					return ParsedOption{Sentinel::UnrecognizedOption, current.substr(0, 1), negated};
 				}
 				// Recognized short option
 				auto shortOpt = it->first;
@@ -647,7 +658,7 @@ class OptionParser {
 						nextArg();
 						return ParsedOption{shortOpt, received, negated, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg}};
 				}
-			} else if (is_long_prefix(current_prefix_type) && !force_nonoption_arg_parse) {
+			} else if (is_long_prefix(current_prefix_type) && !parse_as_nonoption_arg) {
 				// To replicate getopt_long's "abbreviated" behavior
 				// (Long options may be abbreviated so long as they're unambiguous)
 				// Firstly, the list of long-options has been pre-sorted.
@@ -727,7 +738,7 @@ class OptionParser {
 			} else {
 				// Non-option argument
 				nextArg();
-				return ParsedOption{Sentinel::NonOptionArgument, {}, negated, full_input};
+				return ParsedOption{Sentinel::NonOptionArgument, {}, false, full_input};
 			}
 			nextArg();
 			throw std::logic_error("Unreachable code reached in OptionParser::next(). This indicates a bug in the parser implementation.");
@@ -795,7 +806,7 @@ class OptionParser {
 		std::size_t current_index = 0;
 		std::size_t current_short_option_index = 0; // For iterating through clusters of short options
 		PrefixType current_prefix_type = PrefixType::ERROR;
-		bool force_nonoption_arg_parse = false;
+		bool all_remaining_are_nonoption_args = false;
 
 		void calculateMaxIndex() {
 			if (std::holds_alternative<std::pair<int, const char* const*>>(input_source)) {
@@ -826,7 +837,7 @@ class OptionParser {
 		void clearState() {
 			current_index = 0;
 			max_index = 0;
-			force_nonoption_arg_parse = false;
+			all_remaining_are_nonoption_args = false;
 			current_short_option_index = 0;
 			current_prefix_type = PrefixType::ERROR;
 		}

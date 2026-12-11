@@ -31,6 +31,20 @@ void check(bool condition, std::string_view testName) {
 	check(condition, testName, "assertion failed");
 }
 
+void reset_getopt_state() {
+	// BSD-style libc implementations use optreset + optind=1.
+	// GNU libc (and Haiku's getopt_long implementation) uses optind=0 for full reinitialization.
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+	optreset = 1;
+	optind = 1;
+#else
+	optind = 0;
+#endif
+	opterr = 0;
+	optarg = nullptr;
+	optopt = 0;
+}
+
 struct ArgumentVector {
 	std::vector<std::string> storage;
 	std::vector<char*> argv;
@@ -119,12 +133,9 @@ void test_short_options() {
 		if (opt.hasArgument()) line << "=" << *opt.getArgument();
 		badEvents.push_back(line.str());
 	}
-	check(badEvents.size() == 3
-		&& badEvents[0] == std::to_string(GXGetOpt::Sentinel::UnrecognizedOption)
-		&& badEvents[1] == std::to_string(GXGetOpt::Sentinel::UnrecognizedOption)
-		&& badEvents[2] == std::to_string(GXGetOpt::Sentinel::MissingRequiredArgument),
+	check(badEvents == std::vector<std::string>({"0=-", "-3", "-2"}),
 		"short options: adversarial prefixes and unknown/missing cases",
-		"unexpected event sequence");
+		"'-' must be a non-option argument; -x must be unrecognized; -b must report missing argument");
 
 	Parser cluster;
 	ArgumentVector clusterArgs{"program", "-ax"};
@@ -137,6 +148,21 @@ void test_short_options() {
 	}
 	check(sawA && clusterUnknown == 1,
 		"short options: adversarial unknown character in a cluster");
+
+	Parser clusterContinue;
+	ArgumentVector clusterContinueArgs{"program", "-xay"};
+	clusterContinue.setInputSource(clusterContinueArgs.size(), clusterContinueArgs.data());
+	std::vector<std::string> clusterContinueEvents;
+	while (auto opt = clusterContinue.next()) {
+		if (opt.isUnrecognizedOption()) {
+			clusterContinueEvents.push_back("U=" + std::string(opt.getParsedOptionString()));
+		} else {
+			clusterContinueEvents.push_back("O=" + std::to_string(opt.getShortOption()));
+		}
+	}
+	check(clusterContinueEvents == std::vector<std::string>({"U=x", "O=97", "U=y"}),
+		"short options: cluster continues after unrecognized short option",
+		"expected unknown x, then option a, then unknown y from -xay");
 }
 
 void test_long_options() {
@@ -302,6 +328,23 @@ void test_non_option_arguments() {
 	check(sawTail && !sawMarkerReported,
 		"non-option arguments: double-dash handling",
 		"the marker should not be reported, and following arguments should be non-options");
+
+	using EmptyPrefixParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"", "-">,
+		GXGetOpt::Option<'a', "alpha", "Alpha">
+	>;
+
+	EmptyPrefixParser emptyPrefix;
+	ArgumentVector edgeArgs{"program", "", "-", "a"};
+	emptyPrefix.setInputSource(edgeArgs.size(), edgeArgs.data());
+	std::vector<std::string> edgeEvents;
+	while (auto opt = emptyPrefix.next()) {
+		if (opt.isNonOptionArgument()) edgeEvents.push_back("N=" + std::string(*opt.getArgument()));
+		else edgeEvents.push_back("O=" + std::to_string(opt.getShortOption()));
+	}
+	check(edgeEvents == std::vector<std::string>({"N=", "N=-", "O=97"}),
+		"non-option arguments: empty string and '-' stay non-options even with empty short prefix",
+		"expected empty and '-' as non-options, followed by short option a");
 }
 
 void test_end_of_options_edge_cases() {
@@ -392,6 +435,94 @@ bool normalizedEventsEqual(const NormalizedEvent& a, const NormalizedEvent& b) {
 		&& a.isUnknown == b.isUnknown;
 }
 
+struct PosixlyCorrectGuard {
+	bool hadOriginal = false;
+	std::string original;
+
+	PosixlyCorrectGuard() {
+		if (const char* value = std::getenv("POSIXLY_CORRECT")) {
+			hadOriginal = true;
+			original = value;
+		}
+		setenv("POSIXLY_CORRECT", "1", 1);
+	}
+
+	~PosixlyCorrectGuard() {
+		if (hadOriginal) setenv("POSIXLY_CORRECT", original.c_str(), 1);
+		else unsetenv("POSIXLY_CORRECT");
+	}
+
+	PosixlyCorrectGuard(const PosixlyCorrectGuard&) = delete;
+	PosixlyCorrectGuard& operator=(const PosixlyCorrectGuard&) = delete;
+	PosixlyCorrectGuard(PosixlyCorrectGuard&&) = delete;
+	PosixlyCorrectGuard& operator=(PosixlyCorrectGuard&&) = delete;
+};
+
+std::vector<NormalizedEvent> collect_gnu_events_with_nonoptions(
+	const std::vector<std::string>& storage,
+	const option* longOptions,
+	const char* shortOptions
+) {
+	PosixlyCorrectGuard posixlyCorrect;
+	std::vector<NormalizedEvent> events;
+	std::size_t cursor = 1;
+
+	while (cursor < storage.size()) {
+		std::vector<std::string> tail{"program"};
+		tail.insert(tail.end(), storage.begin() + static_cast<std::ptrdiff_t>(cursor), storage.end());
+		ArgumentVector gnuArgs(tail);
+
+		reset_getopt_state();
+		bool finalCallAdvanced = false;
+		for (;;) {
+			int index = 0;
+			int before = optind;
+			int result = getopt_long(gnuArgs.size(), gnuArgs.data(), shortOptions, longOptions, &index);
+			if (result == -1) {
+				finalCallAdvanced = optind > before;
+				break;
+			}
+			NormalizedEvent event{};
+			event.code = static_cast<char>(result);
+			if (optarg) {
+				event.arg = optarg;
+				event.hasArgument = true;
+			}
+			event.isMissing = result == ':';
+			event.isUnknown = result == '?';
+			events.push_back(event);
+		}
+
+		const int consumed = optind - 1;
+		const std::size_t nextCursor = cursor + static_cast<std::size_t>(consumed > 0 ? consumed : 0);
+		if (consumed > 0 && finalCallAdvanced && nextCursor > 0 && storage[nextCursor - 1] == "--") {
+			for (std::size_t i = nextCursor; i < storage.size(); ++i) {
+				NormalizedEvent event{};
+				event.code = 0;
+				event.arg = storage[i];
+				event.hasArgument = true;
+				event.isNonOption = true;
+				events.push_back(event);
+			}
+			break;
+		}
+
+		if (consumed <= 0) {
+			NormalizedEvent event{};
+			event.code = 0;
+			event.arg = storage[cursor];
+			event.hasArgument = true;
+			event.isNonOption = true;
+			events.push_back(event);
+			++cursor;
+		} else {
+			cursor += static_cast<std::size_t>(consumed);
+		}
+	}
+
+	return events;
+}
+
 void test_getopt_long_parity() {
 	using GXParser = GXGetOpt::OptionParser<
 		GXGetOpt::ParserCFG<>,
@@ -411,7 +542,9 @@ void test_getopt_long_parity() {
 
 	std::vector<std::vector<std::string>> cases = {
 		{"-a"}, {"-ab"}, {"-bFILE"}, {"-b", "FILE"}, {"-c"}, {"-cBLUE"},
-		{"--alpha"}, {"--alphabet"}, {"--alph"}, {"--alp"}, {"--beta=BLUE"}, {"--beta", "BLUE"}, {"--color=RED"}, {"--color="}
+		{"--alpha"}, {"--alphabet"}, {"--alph"}, {"--alp"}, {"--beta=BLUE"}, {"--beta", "BLUE"}, {"--color=RED"}, {"--color="},
+		{"plain"}, {"plain", "-a"}, {"-a", "plain", "--beta=BLUE"},
+		{"--", "-a"}, {"-a", "--", "-b"}, {"-b", "--", "non-option-argument", "-a"}
 	};
 
 	for (const auto& tokenCase : cases) {
@@ -435,31 +568,7 @@ void test_getopt_long_parity() {
 			gxEvents.push_back(event);
 		}
 
-		optind = 0;
-		opterr = 0;
-		ArgumentVector gnuArgs(storage);
-		std::vector<NormalizedEvent> gnuEvents;
-		for (;;) {
-			int index = 0;
-			int result = getopt_long(gnuArgs.size(), gnuArgs.data(), ":ab:c::", longOptions, &index);
-			if (result == -1) break;
-			NormalizedEvent event{};
-			if (result == 1) {
-				event.code = 0;
-				event.isNonOption = true;
-				event.arg = gnuArgs.data()[optind - 1] ? gnuArgs.data()[optind - 1] : "";
-				event.hasArgument = true;
-			} else {
-				event.code = static_cast<char>(result);
-				if (optarg) {
-					event.arg = optarg;
-					event.hasArgument = true;
-				}
-				event.isMissing = result == ':';
-				event.isUnknown = result == '?';
-			}
-			gnuEvents.push_back(event);
-		}
+		std::vector<NormalizedEvent> gnuEvents = collect_gnu_events_with_nonoptions(storage, longOptions, ":ab:c::");
 
 		bool equal = gxEvents.size() == gnuEvents.size();
 		if (equal) {
@@ -491,8 +600,7 @@ void test_getopt_long_parity() {
 		}
 
 		ArgumentVector gnuArgs{"program", "--", "plain", "-a"};
-		optind = 0;
-		opterr = 0;
+		reset_getopt_state();
 		std::vector<int> gnuResults;
 		for (;;) {
 			int result = getopt_long(gnuArgs.size(), gnuArgs.data(), "a", longOptions, nullptr);
