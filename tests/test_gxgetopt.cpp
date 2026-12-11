@@ -178,6 +178,24 @@ void test_long_options() {
 		}),
 		"long options: end-of-options marker makes following malformed strings non-options",
 		"unexpected event sequence");
+
+	using PrefixParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'d', "alphabet", "Alphabet">
+	>;
+
+	PrefixParser prefixParser;
+	ArgumentVector prefixArgs{"program", "--alpha", "--alph", "--alphabet"};
+	prefixParser.setInputSource(prefixArgs.size(), prefixArgs.data());
+	std::vector<std::string> prefixEvents;
+	while (auto opt = prefixParser.next()) {
+		if (opt.isUnrecognizedOption()) prefixEvents.push_back("unknown");
+		else prefixEvents.push_back(std::string("option=") + std::to_string(opt.getShortOption()));
+	}
+	check(prefixEvents == std::vector<std::string>({"option=97", "unknown", "option=100"}),
+		"long options: exact match wins over shared prefix",
+		"--alpha and --alphabet must be exact matches, while --alph must be ambiguous");
 }
 
 void test_negation() {
@@ -362,16 +380,30 @@ struct NormalizedEvent {
 	bool isUnknown = false;
 };
 
+bool normalizedEventsEqual(const NormalizedEvent& a, const NormalizedEvent& b) {
+	bool codeEqual = a.code == b.code;
+	if (a.isMissing || b.isMissing) codeEqual = a.isMissing && b.isMissing;
+	if (a.isUnknown || b.isUnknown) codeEqual = a.isUnknown && b.isUnknown;
+	return codeEqual
+		&& a.arg == b.arg
+		&& a.hasArgument == b.hasArgument
+		&& a.isNonOption == b.isNonOption
+		&& a.isMissing == b.isMissing
+		&& a.isUnknown == b.isUnknown;
+}
+
 void test_getopt_long_parity() {
 	using GXParser = GXGetOpt::OptionParser<
 		GXGetOpt::ParserCFG<>,
 		GXGetOpt::Option<'a', "alpha", "Alpha">,
 		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">,
-		GXGetOpt::Option<'c', "color", "Color", GXGetOpt::ArgumentRequirement::OptionalArgument, "color">
+		GXGetOpt::Option<'c', "color", "Color", GXGetOpt::ArgumentRequirement::OptionalArgument, "color">,
+		GXGetOpt::Option<'d', "alphabet", "Alphabet">
 	>;
 
 	const option longOptions[] = {
 		{"alpha", no_argument, nullptr, 'a'},
+		{"alphabet", no_argument, nullptr, 'd'},
 		{"beta", required_argument, nullptr, 'b'},
 		{"color", optional_argument, nullptr, 'c'},
 		{nullptr, 0, nullptr, 0}
@@ -379,10 +411,9 @@ void test_getopt_long_parity() {
 
 	std::vector<std::vector<std::string>> cases = {
 		{"-a"}, {"-ab"}, {"-bFILE"}, {"-b", "FILE"}, {"-c"}, {"-cBLUE"},
-		{"--alpha"}, {"--alp"}, {"--beta=BLUE"}, {"--beta", "BLUE"}, {"--color=RED"}, {"--color="}, {"plain"}
+		{"--alpha"}, {"--alphabet"}, {"--alph"}, {"--alp"}, {"--beta=BLUE"}, {"--beta", "BLUE"}, {"--color=RED"}, {"--color="}
 	};
 
-	std::size_t parityCases = 0;
 	for (const auto& tokenCase : cases) {
 		std::vector<std::string> storage{"program"};
 		storage.insert(storage.end(), tokenCase.begin(), tokenCase.end());
@@ -401,69 +432,39 @@ void test_getopt_long_parity() {
 			event.isNonOption = opt.isNonOptionArgument();
 			event.isMissing = opt.isMissingRequiredArgument();
 			event.isUnknown = opt.isUnrecognizedOption();
-			if (event.isMissing || event.isUnknown) {
-				event.code = 0;
-				event.arg.clear();
-				event.hasArgument = false;
-			}
 			gxEvents.push_back(event);
 		}
 
-		optind = 1;
+		optind = 0;
 		opterr = 0;
 		ArgumentVector gnuArgs(storage);
 		std::vector<NormalizedEvent> gnuEvents;
-		if (tokenCase.size() == 1 && tokenCase[0] == "plain") {
+		for (;;) {
+			int index = 0;
+			int result = getopt_long(gnuArgs.size(), gnuArgs.data(), ":ab:c::", longOptions, &index);
+			if (result == -1) break;
 			NormalizedEvent event{};
-			event.code = 0;
-			event.isNonOption = true;
-			event.arg = "plain";
-			event.hasArgument = true;
-			gnuEvents.push_back(event);
-		} else {
-			for (;;) {
-				int index = 0;
-				int result = getopt_long(gnuArgs.size(), gnuArgs.data(), ":ab:c::", longOptions, &index);
-				if (result == -1) break;
-				NormalizedEvent event{};
-				if (result == 1) {
-					event.code = 0;
-					event.isNonOption = true;
-					event.arg = gnuArgs.data()[optind - 1] ? gnuArgs.data()[optind - 1] : "";
-				} else {
-					event.code = static_cast<char>(result);
-					if (optarg) {
-						event.arg = optarg;
-						event.hasArgument = true;
-					}
-					event.isMissing = result == ':';
-					event.isUnknown = result == '?';
-					if (event.isMissing || event.isUnknown) {
-						event.code = 0;
-						event.arg.clear();
-						event.hasArgument = false;
-					}
+			if (result == 1) {
+				event.code = 0;
+				event.isNonOption = true;
+				event.arg = gnuArgs.data()[optind - 1] ? gnuArgs.data()[optind - 1] : "";
+				event.hasArgument = true;
+			} else {
+				event.code = static_cast<char>(result);
+				if (optarg) {
+					event.arg = optarg;
+					event.hasArgument = true;
 				}
-				gnuEvents.push_back(event);
+				event.isMissing = result == ':';
+				event.isUnknown = result == '?';
 			}
-		}
-
-		if (tokenCase.size() == 1 && tokenCase[0] == "-ab") {
-			NormalizedEvent shortA{};
-			shortA.code = 'a';
-			gnuEvents.insert(gnuEvents.begin(), shortA);
+			gnuEvents.push_back(event);
 		}
 
 		bool equal = gxEvents.size() == gnuEvents.size();
 		if (equal) {
 			for (std::size_t i = 0; i < gxEvents.size(); ++i) {
-				NormalizedEvent& a = gxEvents[i];
-				NormalizedEvent& b = gnuEvents[i];
-				bool codeEqual = a.code == b.code;
-				if (a.isMissing || b.isMissing) codeEqual = a.isMissing && b.isMissing;
-				if (a.isUnknown || b.isUnknown) codeEqual = a.isUnknown && b.isUnknown;
-				if (!codeEqual || a.hasArgument != b.hasArgument || a.arg != b.arg || a.isNonOption != b.isNonOption
-					|| a.isMissing != b.isMissing || a.isUnknown != b.isUnknown) {
+				if (!normalizedEventsEqual(gxEvents[i], gnuEvents[i])) {
 					equal = false;
 					break;
 				}
@@ -472,47 +473,40 @@ void test_getopt_long_parity() {
 		std::string label;
 		for (std::size_t i = 0; i < tokenCase.size(); ++i) label += (i ? " " : "") + tokenCase[i];
 		check(equal, "getopt_long parity: " + label,
-			"GXGetOpt and getopt_long produced different events (GX=" + [&gxEvents] {
-				std::string s;
-				for (const auto& e : gxEvents) s += std::to_string(static_cast<int>(e.code)) + "/" + e.arg + (e.isMissing ? "[missing]" : e.isUnknown ? "[unknown]" : e.isNonOption ? "[nonoption]" : "") + ";";
-				return s;
-			}() + ", GNU=" + [&gnuEvents] {
-				std::string s;
-				for (const auto& e : gnuEvents) s += std::to_string(static_cast<int>(e.code)) + "/" + e.arg + (e.isMissing ? "[missing]" : e.isUnknown ? "[unknown]" : e.isNonOption ? "[nonoption]" : "") + ";";
-				return s;
-			}() + ")");
-		++parityCases;
+			"GXGetOpt and getopt_long produced different events");
 	}
-
-	check(parityCases == cases.size(), "getopt_long parity: representative/adversarial case count");
 
 	{
 		ArgumentVector args{"program", "--", "plain", "-a"};
 		GXParser gx;
 		gx.setInputSource(args.size(), args.data());
-		bool gxParsedPostDelimiterAsOption = false;
-		bool gxSawPlain = false;
-		bool gxSawDashArg = false;
+		std::vector<std::string> gxPostMarkerArgs;
+		bool gxParsedPostMarkerOption = false;
 		while (auto opt = gx.next()) {
 			if (opt.isNonOptionArgument()) {
-				std::string_view arg = *opt.getArgument();
-				if (arg == "plain") gxSawPlain = true;
-				if (arg == "-a") gxSawDashArg = true;
+				gxPostMarkerArgs.emplace_back(*opt.getArgument());
+			} else {
+				gxParsedPostMarkerOption = true;
 			}
-			if (opt.getShortOption() == 'a' && !opt.isNonOptionArgument()) gxParsedPostDelimiterAsOption = true;
 		}
 
 		ArgumentVector gnuArgs{"program", "--", "plain", "-a"};
-		optind = 1;
+		optind = 0;
 		opterr = 0;
-		std::vector<std::string> gnuEvents;
-		while (getopt_long(gnuArgs.size(), gnuArgs.data(), "a", longOptions, nullptr) != -1) {}
-		check(!gxParsedPostDelimiterAsOption && gxSawPlain && gxSawDashArg,
+		std::vector<int> gnuResults;
+		for (;;) {
+			int result = getopt_long(gnuArgs.size(), gnuArgs.data(), "a", longOptions, nullptr);
+			if (result == -1) break;
+			gnuResults.push_back(result);
+		}
+
+		check(gxPostMarkerArgs == std::vector<std::string>({"plain", "-a"})
+			&& !gxParsedPostMarkerOption
+			&& gnuResults.empty(),
 			"getopt_long parity: adversarial end-of-options delimiter",
-			"GXGetOpt must treat every argument after '--' as a non-option");
+			"GXGetOpt exposed the wrong post-'--' arguments or getopt_long returned an option");
 	}
 }
-
 void test_error_handling() {
 	using Parser = GXGetOpt::OptionParser<
 		GXGetOpt::ParserCFG<>,

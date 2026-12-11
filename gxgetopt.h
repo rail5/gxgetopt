@@ -653,39 +653,31 @@ class OptionParser {
 				// Firstly, the list of long-options has been pre-sorted.
 				// 1. Set std::span scannable_opts = the list of long options
 				// 2. Set string_view to_scan = empty
-				// 3. Iterate over each character in the user input string
-				//    3a. If character is '=', skip to 4.
-				//    3b. Set to_scan += character
-				//    3c. Find the lowest index in scannable_opts which starts with to_scan
-				//        This can be done with a binary search
-				//        If none found, return UnrecognizedOption
-				//    3d. Trim scannable_opts to [found index, end]
-				// 4. If to_scan or scannable_opts is empty, return UnrecognizedOption
-				// 5. If scannable_opts[1] also starts with to_scan, return UnrecognizedOption (ambiguous)
+				// 3. Trim the user input string to the part before the first '=' character (if any)
+				//    If the resulting string is empty, return UnrecognizedOption
+				// 4. Find the lowest index in scannable_opts which starts with to_scan
+				//    This can be done with a binary search
+				//    If none found, return UnrecognizedOption
+				// 5. Trim scannable_opts to [found index, end]
+				// 6. If scannable_opts[1] also starts with to_scan, and scannable_opts[0] is not an EXACT match, return UnrecognizedOption (ambiguous)
 				//    (At this point, scannable_opts[0] is guaranteed to start with to_scan, so we don't need to check that)
 
 				std::span<const std::pair<std::string_view, const OptionView*>> scannable_opts(long_opts.data(), long_opts.size());
-				// a string_view is a pointer and a size.
-				// we'll set the pointer to the start of `current`, and we'll increment the size as we scan through the characters.
-				// this is the '+=' operation without allocations.
-				std::string_view to_scan = current.substr(0, 0);
-				for (char c : current) {
-					if (c == '=') break;
-					to_scan = std::string_view(to_scan.data(), to_scan.size() + 1);
-					auto it = std::lower_bound(scannable_opts.begin(), scannable_opts.end(), to_scan, [](const auto& pair, std::string_view sv) { return pair.first < sv; });
-					if (it == scannable_opts.end() || !it->first.starts_with(to_scan)) {
-						// Unrecognized long option
-						nextArg();
-						return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
-					}
-					scannable_opts = std::span<const std::pair<std::string_view, const OptionView*>>(it, scannable_opts.end());
+				std::size_t equal_pos = current.find('=');
+				std::string_view to_scan = current.substr(0, equal_pos == std::string_view::npos ? current.size() : equal_pos);
+				if (to_scan.empty()) {
+					// Empty long option, invalid
+					nextArg();
+					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
 				}
-				if (to_scan.empty() || scannable_opts.empty()) {
+				auto it = std::lower_bound(scannable_opts.begin(), scannable_opts.end(), to_scan, [](const auto& pair, std::string_view sv) { return pair.first < sv; });
+				if (it == scannable_opts.end() || !it->first.starts_with(to_scan)) {
 					// Unrecognized long option
 					nextArg();
 					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
 				}
-				if (scannable_opts.size() > 1 && scannable_opts[1].first.starts_with(to_scan)) {
+				scannable_opts = std::span<const std::pair<std::string_view, const OptionView*>>(it, scannable_opts.end());
+				if (scannable_opts[0].first != to_scan && scannable_opts.size() > 1 && scannable_opts[1].first.starts_with(to_scan)) {
 					// Ambiguous long option
 					nextArg();
 					return ParsedOption{Sentinel::UnrecognizedOption, full_input, negated};
