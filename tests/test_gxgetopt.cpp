@@ -362,16 +362,16 @@ void test_end_of_options_edge_cases() {
 		&& *emptyResult.getArgument() == "",
 		"end-of-options: empty argument after marker",
 		"empty argument must be returned as a non-option, not as an unrecognized option");
-	check(emptyParser.next().isEndOfOptions(),
+	check(emptyParser.next().isEndOfInput(),
 		"end-of-options: empty argument after marker terminates parsing");
 
 	ArgumentVector finalMarker{"program", "--"};
 	Parser markerParser;
 	markerParser.setInputSource(finalMarker.size(), finalMarker.data());
-	check(markerParser.next().isEndOfOptions(),
+	check(markerParser.next().isEndOfInput(),
 		"end-of-options: marker is final argument",
 		"parsing must end without reading past the input bounds");
-	check(markerParser.next().isEndOfOptions(),
+	check(markerParser.next().isEndOfInput(),
 		"end-of-options: repeated parse after final marker",
 		"repeated calls must continue to return end-of-options");
 }

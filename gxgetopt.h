@@ -227,7 +227,7 @@ struct Option {
  */
 enum Sentinel : std::int8_t {
 	NonOptionArgument = 0,
-	EndOfOptions = -1,
+	EndOfInput = -1,
 	MissingRequiredArgument = -2,
 	UnrecognizedOption = -3,
 };
@@ -429,11 +429,11 @@ class ParsedOption {
 		bool isNegated() const { return negated; }
 
 		bool isNonOptionArgument() const { return shortOption == Sentinel::NonOptionArgument; }
-		bool isEndOfOptions() const { return shortOption == Sentinel::EndOfOptions; }
+		bool isEndOfInput() const { return shortOption == Sentinel::EndOfInput; }
 		bool isMissingRequiredArgument() const { return shortOption == Sentinel::MissingRequiredArgument; }
 		bool isUnrecognizedOption() const { return shortOption == Sentinel::UnrecognizedOption; }
 
-		operator bool() const { return !isEndOfOptions(); }
+		operator bool() const { return !isEndOfInput(); }
 	private:
 		/// @brief The unique ShortOpt that identifies this option.
 		int shortOption;
@@ -558,7 +558,7 @@ class OptionParser {
 		 */
 		template <bool parseNegations = true>
 		ParsedOption next() {
-			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
+			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfInput, "", false};
 
 			std::string_view current = fetchCurrentArg();
 			bool parse_as_nonoption_arg = all_remaining_are_nonoption_args;
@@ -572,7 +572,7 @@ class OptionParser {
 				all_remaining_are_nonoption_args = true;
 				parse_as_nonoption_arg = true;
 				current = fetchCurrentArg();
-				if (current_index >= max_index) return ParsedOption{Sentinel::EndOfOptions, "", false};
+				if (current_index >= max_index) return ParsedOption{Sentinel::EndOfInput, "", false};
 			} else if (current == "-" || current.empty()) {
 				// Explicitly allow '-' as a non-option argument (specified by POSIX),
 				// even if it is a valid prefix.
