@@ -4,6 +4,7 @@ endif
 
 CXX ?= g++
 CXXFLAGS ?= -Wall -Wextra -Wpedantic -O2
+AMBIGUOUS_TESTS := $(sort $(wildcard ambiguous/*.cpp))
 
 .PHONY: all test-all clean
 
@@ -18,13 +19,15 @@ run-test.v%: test_gxgetopt.v% compile-fail-test.v%
 test_gxgetopt.v%: test_gxgetopt.cpp ../gxgetopt.h
 	$(CXX) -std=c++$* $(CXXFLAGS) test_gxgetopt.cpp -o test_gxgetopt.v$*
 
-compile-fail-test.v%: ambiguous_grammar.cpp ../gxgetopt.h
-	@if $(CXX) -std=c++$* $(CXXFLAGS) -fsyntax-only ambiguous_grammar.cpp >/dev/null 2>&1; then \
-		echo "FAIL: ambiguous grammar unexpectedly compiled using C++$*"; \
-		exit 1; \
-	else \
-		echo "PASS: ambiguous grammar rejected at compile time using C++$*"; \
-	fi
+compile-fail-test.v%: $(AMBIGUOUS_TESTS) ../gxgetopt.h
+	@for src in $(AMBIGUOUS_TESTS); do \
+		if $(CXX) -std=c++$* $(CXXFLAGS) -fsyntax-only $$src >/dev/null 2>&1; then \
+			echo "FAIL: $$src unexpectedly compiled using C++$*"; \
+			exit 1; \
+		else \
+			echo "PASS: $$src rejected at compile time using C++$*"; \
+		fi; \
+	done
 
 clean:
 	rm -f test_gxgetopt

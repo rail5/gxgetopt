@@ -1130,6 +1130,38 @@ class OptionParser {
 			}
 		};
 
+		enum class TokenClass : std::uint8_t {
+			Empty,
+			Dash,
+			DoubleDash,
+			Other,
+		};
+
+		static constexpr TokenClass classify_token(std::string_view token) {
+			if (token.empty()) return TokenClass::Empty;
+			if (token == "-") return TokenClass::Dash;
+			if (token == "--") return TokenClass::DoubleDash;
+			return TokenClass::Other;
+		}
+
+		static constexpr TokenClass append_token_class(TokenClass tc, char c) {
+			switch (tc) {
+				case TokenClass::Empty:
+					return c == '-' ? TokenClass::Dash : TokenClass::Other;
+				case TokenClass::Dash:
+					return c == '-' ? TokenClass::DoubleDash : TokenClass::Other;
+				case TokenClass::DoubleDash:
+				case TokenClass::Other:
+					return TokenClass::Other;
+			}
+			return TokenClass::Other;
+		}
+
+		static constexpr bool is_posix_non_option_special_case(TokenClass token_class) {
+			// These are always special-cased at runtime and should not be treated as ambiguity witnesses.
+			return token_class == TokenClass::Empty || token_class == TokenClass::Dash || token_class == TokenClass::DoubleDash;
+		}
+
 		template <class MachineA, class MachineB>
 		static constexpr bool some_token_is_accepted_by_both(
 			const MachineA& a, const MachineB& b,
@@ -1137,28 +1169,48 @@ class OptionParser {
 		) {
 			using StateA = typename MachineA::State;
 			using StateB = typename MachineB::State;
-			using Pair   = std::pair<StateA, StateB>;
 
-			std::vector<Pair> visited;
-			std::vector<Pair> frontier; // used as a queue
+			struct Node {
+				StateA state_a;
+				StateB state_b;
+				TokenClass token_class;
+			};
 
-			Pair start{a.start(), b.start()};
+			std::vector<Node> visited;
+			std::vector<Node> frontier;
+			std::size_t frontier_head = 0;
+
+			Node start{a.start(), b.start(), TokenClass::Empty};
 			visited.push_back(start);
 			frontier.push_back(start);
 
-			while (!frontier.empty()) {
-				Pair current = frontier.front();
-				frontier.erase(frontier.begin());
+			while (frontier_head < frontier.size()) {
+				Node current = frontier[frontier_head++];
 
-				if (a.isAccepting(current.first) && b.isAccepting(current.second)) return true; // some token is in both languages
+				if (
+					a.isAccepting(current.state_a)
+					&& b.isAccepting(current.state_b)
+					&& !is_posix_non_option_special_case(current.token_class)
+				) return true; // some non-special token is in both languages
 
 				for (char c : alphabet) {
-					StateA next_a = a.step(current.first, c);
+					StateA next_a = a.step(current.state_a, c);
 					if (a.isDead(next_a)) continue;
-					StateB next_b = b.step(current.second, c);
+					StateB next_b = b.step(current.state_b, c);
 					if (b.isDead(next_b)) continue;
-					Pair next{next_a, next_b};
-					if (!Helpers::vector_contains(visited, next)) {
+					Node next{next_a, next_b, append_token_class(current.token_class, c)};
+					bool seen = false;
+					for (const auto& prev : visited) {
+						if (
+							prev.state_a == next.state_a
+							&& prev.state_b == next.state_b
+							&& prev.token_class == next.token_class
+						) {
+							seen = true;
+							break;
+						}
+					}
+					if (!seen) {
 						visited.push_back(next);
 						frontier.push_back(next);
 					}
@@ -1167,9 +1219,102 @@ class OptionParser {
 			return false;
 		}
 
+		template <class MachineA, class MachineB>
+		static constexpr bool some_token_is_accepted_by_a_but_not_b_with_forced_prefix(
+			const MachineA& a,
+			const MachineB& b,
+			std::string_view forced_prefix,
+			const std::string& alphabet
+		) {
+			using StateA = typename MachineA::State;
+			using StateB = typename MachineB::State;
+
+			struct Node {
+				StateA state_a;
+				StateB state_b;
+				TokenClass token_class;
+			};
+
+			StateA start_a = a.start();
+			StateB start_b = b.start();
+			TokenClass start_token = classify_token(forced_prefix);
+
+			for (char c : forced_prefix) {
+				start_a = a.step(start_a, c);
+				if (a.isDead(start_a)) return false;
+				start_b = b.step(start_b, c);
+			}
+
+			std::vector<Node> visited;
+			std::vector<Node> frontier;
+			std::size_t frontier_head = 0;
+
+			Node start{start_a, start_b, start_token};
+			visited.push_back(start);
+			frontier.push_back(start);
+
+			// Alphabet sufficiency note:
+			// This search intentionally only extends witnesses with characters from 'alphabet'
+			// (prefix chars, short-option chars, long-option chars, and '=' when needed).
+			// Why this is complete:
+			// 1) If state_a is not absorbing, every accepted continuation for A must be composed of
+			//    transitions that keep A non-dead, therefore every character in such continuation is
+			//    one that appears in A's transition structure and therefore in 'alphabet'.
+			// 2) If state_a is absorbing, A accepts any continuation; if B can be killed by any
+			//    continuation at all, then some alphabet character from some reachable B-state also
+			//    kills it (finite trie + either missing alphabet edge/leaf, or B is in
+			//    accepts_any_suffix and then no witness exists at all).
+			// Therefore adding out-of-alphabet "poison" characters cannot reveal additional witnesses.
+			while (frontier_head < frontier.size()) {
+				Node current = frontier[frontier_head++];
+
+				if (
+					a.isAccepting(current.state_a)
+					&& !b.isAccepting(current.state_b)
+					&& !is_posix_non_option_special_case(current.token_class)
+				) {
+					return true;
+				}
+
+				for (char c : alphabet) {
+					StateA next_a = a.step(current.state_a, c);
+					if (a.isDead(next_a)) continue;
+					StateB next_b = b.step(current.state_b, c);
+
+					Node next{next_a, next_b, append_token_class(current.token_class, c)};
+					bool seen = false;
+					for (const auto& prev : visited) {
+						if (
+							prev.state_a == next.state_a
+							&& prev.state_b == next.state_b
+							&& prev.token_class == next.token_class
+						) {
+							seen = true;
+							break;
+						}
+					}
+					if (!seen) {
+						visited.push_back(next);
+						frontier.push_back(next);
+					}
+				}
+			}
+
+			return false;
+		}
+
 		static constexpr bool verify_no_ambiguity() {
-			std::vector<ShortOptDFA> short_machines;
-			std::vector<LongOptTrie> long_machines;
+			struct ShortMachineEntry {
+				std::string_view prefix;
+				ShortOptDFA machine;
+			};
+			struct LongMachineEntry {
+				std::string_view prefix;
+				LongOptTrie machine;
+			};
+
+			std::vector<ShortMachineEntry> short_machines;
+			std::vector<LongMachineEntry> long_machines;
 
 			auto build_short = [&](std::string_view prefix) {
 				ShortOptDFA m;
@@ -1179,7 +1324,7 @@ class OptionParser {
 					bool takes_arg = opt.argRequirement != ArgumentRequirement::NoArgument;
 					(takes_arg ? m.argument_takers : m.flags).push_back(opt.shortOption);
 				}
-				short_machines.push_back(m);
+				short_machines.push_back({prefix, m});
 			};
 
 			auto build_long = [&](std::string_view prefix) {
@@ -1189,7 +1334,7 @@ class OptionParser {
 					bool takes_arg = opt.argRequirement != ArgumentRequirement::NoArgument;
 					m.registerOption(prefix, opt.longOption, takes_arg);
 				}
-				long_machines.push_back(m);
+				long_machines.push_back({prefix, m});
 			};
 
 			build_short(config::short_option_prefix.view());
@@ -1221,26 +1366,61 @@ class OptionParser {
 			// Check for ambiguity between every pair of machines
 			for (const auto& s : short_machines) {
 				for (const auto& l : long_machines) {
-					if (some_token_is_accepted_by_both(s, l, alphabet)) return false;
+					if (some_token_is_accepted_by_both(s.machine, l.machine, alphabet)) return false;
 				}
 			}
 
 			for (std::size_t i = 0; i < short_machines.size(); ++i) {
 				for (std::size_t j = i + 1; j < short_machines.size(); ++j) {
-					if (some_token_is_accepted_by_both(short_machines[i], short_machines[j], alphabet)) return false;
+					if (some_token_is_accepted_by_both(short_machines[i].machine, short_machines[j].machine, alphabet)) return false;
 				}
 			}
 
 			for (std::size_t i = 0; i < long_machines.size(); ++i) {
 				for (std::size_t j = i + 1; j < long_machines.size(); ++j) {
-					if (some_token_is_accepted_by_both(long_machines[i], long_machines[j], alphabet)) return false;
+					if (some_token_is_accepted_by_both(long_machines[i].machine, long_machines[j].machine, alphabet)) return false;
+				}
+			}
+
+			auto has_proper_prefix_relation = [](std::string_view shorter, std::string_view longer) {
+				return shorter.length() < longer.length() && longer.starts_with(shorter);
+			};
+
+			auto violates_prefix_dominance = [&](const auto& shorter, const auto& longer) {
+				if (!has_proper_prefix_relation(shorter.prefix, longer.prefix)) return false;
+				return some_token_is_accepted_by_a_but_not_b_with_forced_prefix(
+					shorter.machine,
+					longer.machine,
+					longer.prefix,
+					alphabet
+				);
+			};
+
+			for (const auto& s : short_machines) {
+				for (const auto& l : long_machines) {
+					if (violates_prefix_dominance(s, l)) return false;
+					if (violates_prefix_dominance(l, s)) return false;
+				}
+			}
+
+			for (std::size_t i = 0; i < short_machines.size(); ++i) {
+				for (std::size_t j = i + 1; j < short_machines.size(); ++j) {
+					if (violates_prefix_dominance(short_machines[i], short_machines[j])) return false;
+					if (violates_prefix_dominance(short_machines[j], short_machines[i])) return false;
+				}
+			}
+
+			for (std::size_t i = 0; i < long_machines.size(); ++i) {
+				for (std::size_t j = i + 1; j < long_machines.size(); ++j) {
+					if (violates_prefix_dominance(long_machines[i], long_machines[j])) return false;
+					if (violates_prefix_dominance(long_machines[j], long_machines[i])) return false;
 				}
 			}
 
 			return true;
 		}
 
-		static_assert(verify_no_ambiguity(), "Ambiguous option definitions detected. Some options can be parsed in multiple ways.");
+		static_assert(verify_no_ambiguity(), "Ambiguous option definitions detected. Some inputs can be parsed in multiple ways.");
 		// TODO(@rail5): C++26 allows dynamic messages in static_assert
 		// upgrading to C++26 would allow us to print exactly what the ambiguity is.
 };
