@@ -2,11 +2,11 @@
 
 **G**eneralized e**X**tended getopt
 
-See the Design section for an explanation of what is meant by "generalized."
+See [Design](docs/Design.md) for an explanation of what is meant by "generalized."
 
 ## What is it?
 
-GXGetOpt is a C++20, header-only, cross-platform, compile-time-configured command-line option parser.
+GXGetOpt is a C++20, header-only, platform-agnostic, compile-time-configured command-line option parser.
 
 The default configuration parses like `getopt_long` (the test suite covers `getopt_long` parity).
 
@@ -171,32 +171,6 @@ Warning options:
   error[=warning_option] Enable/disable treating warnings as errors
   help                   Display this help message
 ```
-
-## Design
-
-The idea behind GXGetOpt is the following:
-
-1. We start by considering `getopt_long` to be a **parser generator** rather than a parser. That is, only once you've defined a set of options do you have a parser for a particular grammar. This grammar is defined both by the general rules of `getopt_long` and the specific options you define.
-
-2. Under this view, it can be said that there is a **set** of grammars which can be defined by a `getopt_long` parser. This set is infinite, but it is not unrestrained: it *is* possible to describe this set totally. Call this set $G$. For any grammar in $G$, there is a `getopt_long` parser which can parse it.
-
-3. GXGetOpt is intended to be a parser generator for a **strict superset** of $G$ (call it $G'$): that is, a `getopt_long` parser is simply a special-case of a GXGetOpt parser, and any grammar in the set $G$ can also be parsed by a GXGetOpt parser. However, there are grammars which can be defined by a GXGetOpt parser which cannot be defined by a `getopt_long` parser.
-
-Crucially, the set $G'$ is also totally describable, and the GXGetOpt parser generator is intended to be a complete parser generator for $G'$.
-
-It is not the goal that GXGetOpt be itself a "superset" of `getopt_long`, but that the set of grammars which it parses should be a superset of the set of grammars which `getopt_long` parses. That is, the **programming interface** of GXGetOpt is not intended to be directly compatible with the programming interface of `getopt_long`. The *user-facing interface* is the grammar.
-
-Likewise we do not consider the "behavior" of `getopt_long` to be important to replicate, insofar as that behavior is not *parsing* behavior. For example, how `getopt_long` responds to unrecognized options, or how it handles the end-of-options marker, is not considered to be part of the grammar which it parses, but a part of the set of semantic actions which it performs while parsing. These semantic actions are not part of the grammar, and are not necessarily replicated by GXGetOpt, although these behaviors can be implemented by an application which uses GXGetOpt if desired.
-
-By default, GXGetOpt behaves very similarly to `getopt_long` with the `RETURN_IN_ORDER` flag enabled (although there is the slight difference that `getopt_long` simply "quits" when it reaches the end-of-options marker, while GXGetOpt continues to return non-option arguments until the end of the input is reached).
-
-### Ambiguity prevention
-
-It is important that GXGetOpt should prevent grammatical ambiguity at compile-time.
-
-An example of one such ambiguity: Short options are prefixed by `ab`, long options are prefixed by `abc`. Negations are disabled. One short option `c` is defined which takes an argument. One long option `d` is defined. In this case, the string `abcd` has two valid parses: short-option `c` with argument `d`, and long-option `d` with no argument.
-
-This ambiguity is detected at compile-time and results in a compiler error. We detect ambiguities by building state machines for each option type and checking for intersections between them: for each pair of state machines, if there exists an identical set of state transitions which results in an `accept` state in both machines, then the grammars are ambiguous, and the program will not compile.
 
 ## License
 

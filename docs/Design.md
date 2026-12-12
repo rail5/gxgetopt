@@ -1,0 +1,196 @@
+# Design
+
+The idea behind GXGetOpt is the following:
+
+1. We start by considering `getopt_long` to be a **parser generator** rather than a parser. That is, only once you've defined a set of options do you have a parser for a particular grammar. This grammar is defined both by the general rules of `getopt_long` and the specific options you define.
+
+2. Under this view, it can be said that there is a **set** of grammars which can be defined by a `getopt_long` parser. This set is infinite, but it is not unrestrained: it *is* possible to describe this set totally. Call this set $G$. For any grammar in $G$, there is a `getopt_long` parser which can parse it.
+
+3. GXGetOpt is intended to be a parser generator for a **strict superset** of $G$ (call it $G'$): that is, a `getopt_long` parser is simply a special-case of a GXGetOpt parser, and any grammar in the set $G$ can also be parsed by a GXGetOpt parser. However, there are grammars which can be defined by a GXGetOpt parser which cannot be defined by a `getopt_long` parser.
+
+Crucially, the set $G'$ is also totally describable, and the GXGetOpt parser generator is intended to be a complete parser generator for $G'$.
+
+It is not the goal that GXGetOpt be itself a "superset" of `getopt_long`, but that the set of grammars which it parses should be a superset of the set of grammars which `getopt_long` parses. That is, the **programming interface** of GXGetOpt is not intended to be directly compatible with the programming interface of `getopt_long`. The *user-facing interface* is the grammar.
+
+Likewise we do not consider the "behavior" of `getopt_long` to be important to replicate, insofar as that behavior is not *parsing* behavior. For example, how `getopt_long` responds to unrecognized options, or how it handles the end-of-options marker, is not considered to be part of the grammar which it parses, but a part of the set of semantic actions which it performs while parsing. These semantic actions are not part of the grammar, and are not necessarily replicated by GXGetOpt, although these behaviors can be implemented by an application which uses GXGetOpt if desired.
+
+By default, GXGetOpt behaves very similarly to `getopt_long` with the `RETURN_IN_ORDER` flag enabled (although there is the slight difference that `getopt_long` simply "quits" when it reaches the end-of-options marker, while GXGetOpt continues to return non-option arguments until the end of the input is reached).
+
+## $G$ and $G'$
+
+### $G$: `getopt_long` grammars
+
+The set $G$ (grammars parseable by `getopt_long`) can be described by the following EBNF grammar and accompanying set of constraints:
+
+#### EBNF
+
+The following EBNF defines the set of well-formed command lines. A string outside the language is rejected; how such an error is reported (sentinels, exceptions, error codes, etc) is a *semantic action*, not a part of the grammar.
+
+```ebnf
+command-line       = { argv-separator, pre-terminator-element },
+                     [ argv-separator, terminator,
+                       { argv-separator, post-operand } ] ;
+
+pre-terminator-element
+                   = short-option
+                   | long-option
+                   | pre-operand ;
+
+short-option       = "-", short-cluster ;
+
+short-cluster      = { short-noarg }, short-terminal ;
+
+short-terminal     = short-noarg
+                   | short-optarg, [ nonempty-attached-suffix ]
+                   | short-reqarg, ( nonempty-attached-suffix
+                                   | argv-separator, argv-token ) ;
+
+long-option        = "--", long-noarg
+                   | "--", long-optarg
+                   | "--", long-optarg, "=", attached-value
+                   | "--", long-reqarg, argv-separator, argv-token
+                   | "--", long-reqarg, "=", attached-value ;
+
+terminator         = "--" ;
+
+nonempty-attached-suffix
+                   = ? one or more remaining characters in current argv token ? ;
+
+attached-value    = ? zero or more remaining characters in current argv token ? ;
+
+argv-separator     = ? boundary between argv tokens ? ;
+argv-token         = ? any complete argv token ? ;
+
+pre-operand = "-"
+            | ? complete argv token not beginning with "-" ? ;
+
+post-operand = argv-token ;
+```
+
+#### Constraints
+
+The classes `short-{no,opt,req}arg` and `long-{no,opt,req}arg` are *user-defined* (configurable), and constrained.
+
+##### Shortopt constraints
+
+1. No two shortopts may be identical. This restriction is cross-class: no `short-{no,opt,req}arg` can be identical to any other `short-{no,opt,req}arg`, regardless of whether they belong to the same class.
+2. A shortopt may be any single printable, non-whitespace ASCII byte (decimal 33 to 126), **excluding** `-`, `:`, and `;`. Other integer values may be used as unique identifiers, which will not be parsed as short options (result in *long-only* options).
+
+##### Longopt constraints
+
+1. No two longopts may be identical. Again, this restriction is cross-class.
+2. A longopt may be any sequence of bytes, *not* containing `=`.
+
+
+In practice, `getopt_long` does not prevent you from defining two options with the same identifier (short or long). Instead, this constraint manifests as a parsing bug, in that only one of them will ever be selected.
+
+There is a further implementation detail that all proper prefixes to registered longopts are automatically added to the longopt's class so long as they are unambiguous, and exact-matches win even if they are also prefixes of longer options. This behavior *is* replicated by GXGetOpt.
+
+#### Notes
+
+The particular configuration of `getopt_long` may alter certain aspects of its behavior, but these do not alter the fundamental *grammar* being parsed.
+
+For example, `getopt_long` may be configured to permute arguments s.t. all non-option arguments are moved to the end (after the `--` terminator), or it may be configured to return all options in exactly the order they were received. It may also be configured to stop as soon as it hits any non-option argument, and then be told to start again after the application has processed it.
+
+Another configuration could use the `W;` extension, which causes `getopt_long` to *reinterpret* arguments to a `-W` short-option as being themselves long-options.
+
+In general, these "extra" configurations take the form of conceptual pre-processing, that is, *conceptually* they are altering the input before parsing it according to exactly the same grammar described above. The implementation may or may not in fact pre-process input, but it is *equivalent* to pre-processing and may be described in that way. Moreover: it's important that we *do* describe it in that way, or we wouldn't be able to have a single definitive EBNF description.
+
+#### Summary
+
+An option grammar belongs to the set $G$ if and only if it is defined by the above EBNF with an accompanying set of definitions for the `{short,long}-{no,opt,req}arg` classes that satisfy the above constraints.
+
+### Generalizing $G$ to $G'$: GXGetOpt grammars
+
+GXGetOpt is a complete parser generator for the set $G' \supsetneq G$. This is achieved by generalizing both the above EBNF and constraints.
+
+#### EBNF
+
+```ebnf
+command-line       = { argv-separator, pre-terminator-element },
+                     [ argv-separator, terminator,
+                       { argv-separator, post-operand } ] ;
+
+pre-terminator-element
+                   = short-option
+                   | long-option
+                   | pre-operand ;
+
+short-option       = short-prefix, short-cluster ;
+
+short-cluster      = { short-noarg }, short-terminal ;
+
+short-terminal     = short-noarg
+                   | short-optarg, [ nonempty-attached-suffix ]
+                   | short-reqarg, ( nonempty-attached-suffix
+                                   | argv-separator, argv-token ) ;
+
+long-option        = long-prefix, long-noarg
+                   | long-prefix, long-optarg
+                   | long-prefix, long-optarg, "=", attached-value
+                   | long-prefix, long-reqarg, argv-separator, argv-token
+                   | long-prefix, long-reqarg, "=", attached-value ;
+
+terminator         = "--" ;
+
+nonempty-attached-suffix
+                   = ? one or more remaining characters in current argv token ? ;
+
+attached-value    = ? zero or more remaining characters in current argv token ? ;
+
+argv-separator     = ? boundary between argv tokens ? ;
+argv-token         = ? any complete argv token ? ;
+
+pre-operand = "-"
+            | ? complete argv token not beginning with short-prefix or long-prefix ? ;
+
+post-operand = argv-token ;
+```
+
+The EBNF for $G'$ is almost identical to that for $G$, except that the hard-coded `"-"` and `"--"` have been replaced with two more user-defined (constrained) classes: `short-prefix` and `long-prefix`.
+
+#### Constraints
+
+The classes `{short,long}-prefix` and `{short,long}-{no,opt,req}arg` are *user-defined* (configurable), and constrained.
+
+##### Prefix constraints
+
+1. There may be at most 2 short-prefixes and 2 long-prefixes
+2. No two prefixes may be identical. This is a cross-class constraint.
+3. A prefix is any sequence of bytes.
+
+The default configuration for GXGetOpt has `short-prefix = "-"` and `long-prefix = "--"`, which expands to an EBNF identical to that for the set $G$. These prefixes may be reconfigured to any strings at all.
+
+GXGetOpt can also be configured to add a second set of prefixes (one extra short-prefix and one extra long-prefix) called "negated prefixes." Negations are disabled by default, and if enabled, the defaults are `short-prefix = "-" | "+"` and `long-prefix = "--" | "++"`, where `+` and `++` are the negated forms of the short and long prefixes, respectively.
+
+Negation is a *semantic* property, not a *syntactic* one. Whether an option is parsed as "negated" is determined by *which* prefix matched, not as a separate grammatical production.
+
+##### Shortopt constraints
+
+1. No two shortopts may be identical. This restriction is cross-class: no `short-{no,opt,req}arg` can be identical to any other `short-{no,opt,req}arg`, regardless of whether they belong to the same class.
+2. A shortopt may be any single printable, non-whitespace ASCII byte (decimal 33 to 126). Other integer values may be used as unique identifiers, which will not be parsed as short options (result in *long-only* options).
+
+Unlike `getopt_long`, the values `-`, `:` and `;` *are* permitted, so long as they do not create grammatical ambiguities. GXGetOpt detects and rejects grammatical ambiguities at compile-time.
+
+If a shortopt named `-` is defined, the end-of-options terminator `--` takes precedence in parsing.
+
+##### Longopt constraints
+
+1. No two longopts may be identical. Again, this restriction is cross-class.
+2. A longopt may be any sequence of bytes, *not* containing `=`.
+
+In the case of GXGetOpt, identical identifiers (either short or long) are rejected at compile-time.
+
+##### Constraint against grammatical ambiguity
+
+GXGetOpt prohibits configurations which create grammatical ambiguity. If an input string may be parsed in two different ways, the grammar will be rejected at compile-time.
+
+One example of this is `short prefix + short option cluster` looking identical to `long prefix [ + long option]`. Suppose a short-option prefix is `ab` and a long-option prefix is `abc`: this configuration is only valid so long as no short option `c` is defined, in which event the input string `abc` would have two parses (`ab` [short prefix] + `c` [short option], and `abc` [long prefix] + [empty long option string]).
+
+GXGetOpt uses constexpr state machines to prove that a grammar is unambiguous at compile-time. Ambiguous user-defined grammars will not compile (as opposed to creating runtime errors).
+
+These constexpr ambiguity checks are much more efficient than you might expect. The check is $O(n^2)$ with regard to the number of state machines, but this number can only ever be $2$ or $4$. The check is then approximately $O(a^2 \times s)$ with regard to the size of the option alphabet and the number of states in each state machine, but this estimation assumes uniform distribution of the alphabet's symbols, which is not in fact the case for real-world option definitions. In practice, unambiguity is proven almost immediately for the vast majority of cases, as options are distinguished by different characters *very* early on in the check. Even with deliberately adversarial input (designed to be checked slowly), the cost of the check is only paid at compile-time, *never* by the end-user.
+
+#### Summary
+
+An option grammar belongs to the set $G'$ if and only if it is defined by the above EBNF with an accompanying set of definitions for the `{short,long}-{no,opt,req}arg` classes and the `{short,long}-prefix` classes that satisfy the above constraints. All grammars that belong to $G$ also belong to $G'$.
