@@ -102,8 +102,6 @@ void setInputSource(std::span<const char* const> args);
 void setInputSource(std::span<const std::string_view> args);
 ```
 
-Note: Don't be spooked by the fact that your argv is `char**` and not `const char* const*`. C++ has no problem adding const-qualifications to types. The const qualifiers are a promise that GXGetOpt will not modify your input strings.
-
 Make sure that the lifetime of the input source is at least as long as the lifetime of the parser, since the parser works on non-owning *views* of the input strings, and does not make copies of them.
 
 Regarding the first overload, the `skip_argv0` parameter is provided for convenience. If `true`, then the parser will skip the first token in the input source (which is conventionally the program name). If `false`, then the parser will treat the first token as a normal argument. If you're not sure, leave the default value of `true`, which is the same behavior as `getopt_long`.
