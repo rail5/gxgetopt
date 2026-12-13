@@ -1003,426 +1003,93 @@ class OptionParser {
 			return arr;
 		}();
 
-		// DFA helpers:
-		// Though these are not used for parsing, they're useful for constexpr verifying that the parser is unambiguous.
-		// They *could* be used for parsing, and would be much faster than the getopt-style parsing, but:
-		// 1. That would require removing the components which use heap allocations,
-		//    so that these could be constructed at compile-time and merely REFERENCED at runtime,
-		//    which is certainly possible but would be complex, and
-		// 2. ... Is CLI option parsing really "the bottleneck" for any application's performance?
-		//    Not that we should be OK with a slow parser, but surely "no slower than getopt" is fine, right?
-		// At any rate, we can leave that optimization to a future revision.
-
-		struct ShortOptDFA {
-			struct State {
-				enum class Kind : std::uint8_t {
-					MatchingPrefix,
-					Scanning,
-					AfterFlag,
-					AfterArgumentTaker,
-					Dead,
-				} kind = Kind::Dead;
-				std::size_t prefix_position = 0; // Only meaningful when kind == matchingprefix
-				friend bool operator==(const State&, const State&) = default;
-			};
-
-			std::string_view prefix;
-			std::vector<char> flags; // options taking no argument
-			std::vector<char> argument_takers; // options taking an argument
-
-			constexpr State start() const {
-				if (prefix.empty()) return State{State::Kind::Scanning};
-				return State{State::Kind::MatchingPrefix, 0};
-			}
-
-			constexpr bool isAccepting(const State& s) const {
-				return s.kind == State::Kind::AfterFlag || s.kind == State::Kind::AfterArgumentTaker;
-			}
-
-			constexpr bool isDead(const State& s) const {
-				return s.kind == State::Kind::Dead;
-			}
-
-			constexpr State step(const State& s, char c) const {
-				switch (s.kind) {
-					case State::Kind::Dead:
-					case State::Kind::AfterArgumentTaker:
-						return s; // absorb everything
-					case State::Kind::MatchingPrefix:
-						if (c != prefix[s.prefix_position]) return State{State::Kind::Dead};
-						if (s.prefix_position + 1 == prefix.size()) return State{State::Kind::Scanning};
-						return State{State::Kind::MatchingPrefix, s.prefix_position + 1};
-					case State::Kind::Scanning:
-					case State::Kind::AfterFlag:
-						if (Helpers::vector_contains(argument_takers, c)) return State{State::Kind::AfterArgumentTaker};
-						if (Helpers::vector_contains(flags, c)) return State{State::Kind::AfterFlag};
-						return State{State::Kind::Dead};
-				}
-				return State{State::Kind::Dead}; // Probably needlessly defensive
-			}
+		struct AmbiguityResult {
+			bool is_ambiguous = false;
+			std::string_view witness_suffix;
+			std::string_view witness_prefix;
 		};
 
-		struct LongOptTrie {
-			using NodeIndex = std::size_t;
-			struct Node {
-				std::vector<std::pair<char, NodeIndex>> children;
-				bool is_complete_option = false; // "--name" itself matches
-				bool accepts_any_suffix = false; // "--name=" + anything matches
+		static constexpr AmbiguityResult verify_no_ambiguity() {
+			std::vector<std::pair<std::string_view, bool>> option_prefixes;
+			for (const auto& [prefix, type] : prefixes) {
+				if (is_short_prefix(type)) option_prefixes.push_back({prefix, true});
+				else if (is_long_prefix(type)) option_prefixes.push_back({prefix, false});
+			}
+
+			auto validate_short_prefix_against_delta = [&](std::string_view delta) -> AmbiguityResult {
+				std::string_view witness;
+				for (std::size_t i = 0; i < delta.size(); ++i) {
+					char c = delta[i];
+					witness = delta.substr(0, i + 1);
+					// Check: is this character in the delta a defined short option?
+					auto it = std::lower_bound(short_opts.begin(), short_opts.end(), c, [](const auto& pair, char ch) { return pair.first < ch; });
+
+					// If it's not a valid short option, there is no ambiguity.
+					if (it == short_opts.end() || it->first != c) return {false, {}, {}};
+
+					// If this short option can accept an argument, then the rest of the delta can be filled in by the argument,
+					// which guarantees that this is ambiguous.
+					if (it->second->argRequirement != ArgumentRequirement::NoArgument) return {true, witness, {}}; // Ambiguous grammar
+
+					// If this is a valid short-option which does not accept an argument,
+					// keep checking the rest of the delta.
+				}
+				// If we reach here, all characters in the delta are valid and clusterable short options
+				// That means the grammar is ambiguous.
+				return {true, witness, {}};
 			};
 
-			using State = NodeIndex; // Yes, there are as many states as there are nodes in the trie.
-			static constexpr State kDead = static_cast<State>(-1);
+			auto validate_long_prefix_against_delta = [&](std::string_view delta) -> AmbiguityResult {
+				std::string_view delta_trim = delta.substr(0, delta.find('='));
 
-			std::vector<Node> nodes{1}; // root = node 0
+				// Search for any long-option that starts with delta_trim. If any exist, then the grammar is ambiguous.
+				auto it = std::lower_bound(long_opts.begin(), long_opts.end(), delta_trim, [](const auto& pair, std::string_view sv) { return pair.first < sv; });
+				bool ambiguous = (it != long_opts.end() && it->first.starts_with(delta_trim));
+				if (ambiguous) return {true, delta_trim, {}};
+				else return {false, {}, {}};
 
-			constexpr State start() const { return 0; }
+				// With '=' in delta this is conservative:
+				// delta_trim may be an ambiguous abbreviation (safe), or match a no-arg option (also safe)
+				// but this config is exotic enough that I think the conservatism is justified.
+			};
 
-			constexpr bool isAccepting(State s) const {
-				if (s == kDead) return false;
-				return nodes[s].is_complete_option || nodes[s].accepts_any_suffix;
-			}
+			auto validate_against_delta = [&](std::string_view delta, bool is_short) -> AmbiguityResult {
+				if (is_short) return validate_short_prefix_against_delta(delta);
+				else return validate_long_prefix_against_delta(delta);
+			};
 
-			constexpr bool isDead(State s) const { return s == kDead; }
-
-			constexpr State step(State s, char c) const {
-				if (s == kDead) return kDead;
-				if (nodes[s].accepts_any_suffix) return s; // absorb
-				auto it = std::ranges::find_if(nodes[s].children, [c](const auto& pair) { return pair.first == c; });
-				if (it != nodes[s].children.end()) return it->second;
-				return kDead;
-			}
-
-			constexpr NodeIndex findOrCreateNodeFor(std::string_view path) {
-				NodeIndex current = 0;
-				for (char c : path) {
-					//auto it = nodes[current].children.find_if([c](const auto& pair) { return pair.first == c; });
-					auto it = std::ranges::find_if(nodes[current].children, [c](const auto& pair) { return pair.first == c; });
-					if (it != nodes[current].children.end()) {
-						current = it->second;
-						continue;
+			// No explicit skip for "", "-", or "--" is necessary:
+			// a witness T that is special (one of the above 3) has a non-special extension via cluster/name continuation,
+			// rejection in these cases is *exact*, not conservative.
+			for (std::size_t i = 0; i < option_prefixes.size(); ++i) {
+				const auto& [prefix_i, is_short_i] = option_prefixes[i];
+				for (std::size_t j = i + 1; j < option_prefixes.size(); ++j) {
+					const auto& [prefix_j, is_short_j] = option_prefixes[j];
+					if (prefix_i.starts_with(prefix_j)) {
+						std::string_view delta = prefix_i.substr(prefix_j.size());
+						auto result = validate_against_delta(delta, is_short_j);
+						if (result.is_ambiguous) return {true, result.witness_suffix, prefix_j};
 					}
-					NodeIndex newly_created = nodes.size();
-					nodes.emplace_back();
-					nodes[current].children.emplace_back(c, newly_created);
-					current = newly_created;
-				}
-				return current;
-			}
 
-			constexpr void registerOption(
-				std::string_view prefix, std::string_view name, bool takes_argument
-			) {
-				std::string full_option;
-				full_option.reserve(prefix.size() + name.size() + 1); // +1 for '=' if takes_argument
-				for (char c : prefix) full_option += c;
-				for (char c : name) full_option += c;
-				// The above absurd construction is to accommodate clang/llvm,
-				// which for some reason declares that the std::string constructor from std::string_view is not constexpr, even though it is.
-				// Oddly enough, it has no problem with constructing a std::string by iterating over the same std::string_view. Fine.
-				// Incidentally, libstdc++'s implementation has no such problem.
-				auto idx = findOrCreateNodeFor(full_option);
-				nodes[idx].is_complete_option = true;
-				if (takes_argument) {
-					full_option += "=";
-					auto eq_idx = findOrCreateNodeFor(full_option);
-					nodes[eq_idx].accepts_any_suffix = true;
+					// Prefixes are sorted by length-descending,
+					// so there's no need to check if prefix_j.starts_with(prefix_i).
 				}
 			}
-		};
 
-		enum class TokenClass : std::uint8_t {
-			Empty,
-			Dash,
-			DoubleDash,
-			Other,
-		};
-
-		static constexpr TokenClass classify_token(std::string_view token) {
-			if (token.empty()) return TokenClass::Empty;
-			if (token == "-") return TokenClass::Dash;
-			if (token == "--") return TokenClass::DoubleDash;
-			return TokenClass::Other;
+			return {false, {}, {}};
 		}
 
-		static constexpr TokenClass append_token_class(TokenClass tc, char c) {
-			switch (tc) {
-				case TokenClass::Empty:
-					return c == '-' ? TokenClass::Dash : TokenClass::Other;
-				case TokenClass::Dash:
-					return c == '-' ? TokenClass::DoubleDash : TokenClass::Other;
-				case TokenClass::DoubleDash:
-				case TokenClass::Other:
-					return TokenClass::Other;
-			}
-			return TokenClass::Other;
-		}
-
-		static constexpr bool is_posix_non_option_special_case(TokenClass token_class) {
-			// These are always special-cased at runtime and should not be treated as ambiguity witnesses.
-			return token_class == TokenClass::Empty || token_class == TokenClass::Dash || token_class == TokenClass::DoubleDash;
-		}
-
-		template <class MachineA, class MachineB>
-		static constexpr bool some_token_is_accepted_by_both(
-			const MachineA& a, const MachineB& b,
-			const std::string& alphabet
-		) {
-			using StateA = typename MachineA::State;
-			using StateB = typename MachineB::State;
-
-			struct Node {
-				StateA state_a;
-				StateB state_b;
-				TokenClass token_class;
-			};
-
-			std::vector<Node> visited;
-			std::vector<Node> frontier;
-			std::size_t frontier_head = 0;
-
-			Node start{a.start(), b.start(), TokenClass::Empty};
-			visited.push_back(start);
-			frontier.push_back(start);
-
-			while (frontier_head < frontier.size()) {
-				Node current = frontier[frontier_head++];
-
-				if (
-					a.isAccepting(current.state_a)
-					&& b.isAccepting(current.state_b)
-					&& !is_posix_non_option_special_case(current.token_class)
-				) return true; // some non-special token is in both languages
-
-				for (char c : alphabet) {
-					StateA next_a = a.step(current.state_a, c);
-					if (a.isDead(next_a)) continue;
-					StateB next_b = b.step(current.state_b, c);
-					if (b.isDead(next_b)) continue;
-					Node next{next_a, next_b, append_token_class(current.token_class, c)};
-					bool seen = false;
-					for (const auto& prev : visited) {
-						if (
-							prev.state_a == next.state_a
-							&& prev.state_b == next.state_b
-							&& prev.token_class == next.token_class
-						) {
-							seen = true;
-							break;
-						}
-					}
-					if (!seen) {
-						visited.push_back(next);
-						frontier.push_back(next);
-					}
-				}
-			}
-			return false;
-		}
-
-		template <class MachineA, class MachineB>
-		static constexpr bool some_token_is_accepted_by_a_but_not_b_with_forced_prefix(
-			const MachineA& a,
-			const MachineB& b,
-			std::string_view forced_prefix,
-			const std::string& alphabet
-		) {
-			using StateA = typename MachineA::State;
-			using StateB = typename MachineB::State;
-
-			struct Node {
-				StateA state_a;
-				StateB state_b;
-				TokenClass token_class;
-			};
-
-			StateA start_a = a.start();
-			StateB start_b = b.start();
-			TokenClass start_token = classify_token(forced_prefix);
-
-			for (char c : forced_prefix) {
-				start_a = a.step(start_a, c);
-				if (a.isDead(start_a)) return false;
-				start_b = b.step(start_b, c);
-			}
-
-			std::vector<Node> visited;
-			std::vector<Node> frontier;
-			std::size_t frontier_head = 0;
-
-			Node start{start_a, start_b, start_token};
-			visited.push_back(start);
-			frontier.push_back(start);
-
-			// Alphabet sufficiency note:
-			// This search intentionally only extends witnesses with characters from 'alphabet'
-			// (prefix chars, short-option chars, long-option chars, and '=' when needed).
-			// Why this is complete:
-			// 1) If state_a is not absorbing, every accepted continuation for A must be composed of
-			//    transitions that keep A non-dead, therefore every character in such continuation is
-			//    one that appears in A's transition structure and therefore in 'alphabet'.
-			// 2) If state_a is absorbing, A accepts any continuation; if B can be killed by any
-			//    continuation at all, then some alphabet character from some reachable B-state also
-			//    kills it (finite trie + either missing alphabet edge/leaf, or B is in
-			//    accepts_any_suffix and then no witness exists at all).
-			// Therefore adding out-of-alphabet "poison" characters cannot reveal additional witnesses.
-			while (frontier_head < frontier.size()) {
-				Node current = frontier[frontier_head++];
-
-				if (
-					a.isAccepting(current.state_a)
-					&& !b.isAccepting(current.state_b)
-					&& !is_posix_non_option_special_case(current.token_class)
-				) {
-					return true;
-				}
-
-				for (char c : alphabet) {
-					StateA next_a = a.step(current.state_a, c);
-					if (a.isDead(next_a)) continue;
-					StateB next_b = b.step(current.state_b, c);
-
-					Node next{next_a, next_b, append_token_class(current.token_class, c)};
-					bool seen = false;
-					for (const auto& prev : visited) {
-						if (
-							prev.state_a == next.state_a
-							&& prev.state_b == next.state_b
-							&& prev.token_class == next.token_class
-						) {
-							seen = true;
-							break;
-						}
-					}
-					if (!seen) {
-						visited.push_back(next);
-						frontier.push_back(next);
-					}
-				}
-			}
-
-			return false;
-		}
-
-		static constexpr bool verify_no_ambiguity() {
-			struct ShortMachineEntry {
-				std::string_view prefix;
-				ShortOptDFA machine;
-			};
-			struct LongMachineEntry {
-				std::string_view prefix;
-				LongOptTrie machine;
-			};
-
-			std::vector<ShortMachineEntry> short_machines;
-			std::vector<LongMachineEntry> long_machines;
-
-			auto build_short = [&](std::string_view prefix) {
-				ShortOptDFA m;
-				m.prefix = prefix;
-				for (const auto& opt : options) {
-					if (!opt.canBeParsedByShortOption()) continue;
-					bool takes_arg = opt.argRequirement != ArgumentRequirement::NoArgument;
-					(takes_arg ? m.argument_takers : m.flags).push_back(opt.shortOption);
-				}
-				short_machines.push_back({prefix, m});
-			};
-
-			auto build_long = [&](std::string_view prefix) {
-				LongOptTrie m;
-				for (const auto& opt : options) {
-					if (!opt.canBeParsedByLongOption()) continue;
-					bool takes_arg = opt.argRequirement != ArgumentRequirement::NoArgument;
-					m.registerOption(prefix, opt.longOption, takes_arg);
-				}
-				long_machines.push_back({prefix, m});
-			};
-
-			build_short(config::short_option_prefix.view());
-			build_long(config::long_option_prefix.view());
-			if constexpr (config::negated_options_enabled) {
-				build_short(config::negated_short_option_prefix.view());
-				build_long(config::negated_long_option_prefix.view());
-			}
-
-			// Alphabet: every character that drives a non-dead transition
-			std::string alphabet;
-			auto add_char = [&alphabet](char c) {
-				if (!Helpers::string_contains(alphabet, c)) alphabet.push_back(c);
-			};
-			for (char c : config::short_option_prefix.view()) add_char(c);
-			for (char c : config::long_option_prefix.view()) add_char(c);
-			if constexpr (config::negated_options_enabled) {
-				for (char c : config::negated_short_option_prefix.view()) add_char(c);
-				for (char c : config::negated_long_option_prefix.view()) add_char(c);
-			}
-			for (const auto& opt : options) {
-				if (opt.canBeParsedByShortOption()) add_char(opt.shortOption);
-				if (opt.canBeParsedByLongOption()) {
-					for (char c : opt.longOption) add_char(c);
-					if (opt.argRequirement != ArgumentRequirement::NoArgument) add_char('=');
-				}
-			}
-
-			// Check for ambiguity between every pair of machines
-			for (const auto& s : short_machines) {
-				for (const auto& l : long_machines) {
-					if (some_token_is_accepted_by_both(s.machine, l.machine, alphabet)) return false;
-				}
-			}
-
-			for (std::size_t i = 0; i < short_machines.size(); ++i) {
-				for (std::size_t j = i + 1; j < short_machines.size(); ++j) {
-					if (some_token_is_accepted_by_both(short_machines[i].machine, short_machines[j].machine, alphabet)) return false;
-				}
-			}
-
-			for (std::size_t i = 0; i < long_machines.size(); ++i) {
-				for (std::size_t j = i + 1; j < long_machines.size(); ++j) {
-					if (some_token_is_accepted_by_both(long_machines[i].machine, long_machines[j].machine, alphabet)) return false;
-				}
-			}
-
-			auto has_proper_prefix_relation = [](std::string_view shorter, std::string_view longer) {
-				return shorter.length() < longer.length() && longer.starts_with(shorter);
-			};
-
-			auto violates_prefix_dominance = [&](const auto& shorter, const auto& longer) {
-				if (!has_proper_prefix_relation(shorter.prefix, longer.prefix)) return false;
-				return some_token_is_accepted_by_a_but_not_b_with_forced_prefix(
-					shorter.machine,
-					longer.machine,
-					longer.prefix,
-					alphabet
-				);
-			};
-
-			for (const auto& s : short_machines) {
-				for (const auto& l : long_machines) {
-					if (violates_prefix_dominance(s, l)) return false;
-					if (violates_prefix_dominance(l, s)) return false;
-				}
-			}
-
-			for (std::size_t i = 0; i < short_machines.size(); ++i) {
-				for (std::size_t j = i + 1; j < short_machines.size(); ++j) {
-					if (violates_prefix_dominance(short_machines[i], short_machines[j])) return false;
-					if (violates_prefix_dominance(short_machines[j], short_machines[i])) return false;
-				}
-			}
-
-			for (std::size_t i = 0; i < long_machines.size(); ++i) {
-				for (std::size_t j = i + 1; j < long_machines.size(); ++j) {
-					if (violates_prefix_dominance(long_machines[i], long_machines[j])) return false;
-					if (violates_prefix_dominance(long_machines[j], long_machines[i])) return false;
-				}
-			}
-
-			return true;
-		}
-
-		static_assert(verify_no_ambiguity(), "Ambiguous option definitions detected. Some inputs can be parsed in multiple ways.");
-		// TODO(@rail5): C++26 allows dynamic messages in static_assert
-		// upgrading to C++26 would allow us to print exactly what the ambiguity is.
+	#if __cplusplus >= 202400L
+		// With C++26, we can display exactly what the ambiguity is in the static_assert message, which is very helpful for debugging.
+		static constexpr AmbiguityResult ambiguity_result = verify_no_ambiguity();
+		static_assert(!ambiguity_result.is_ambiguous,
+			std::string("Ambiguous configuration detected. Input string \"")
+			+ std::string(ambiguity_result.witness_prefix) + std::string(ambiguity_result.witness_suffix)
+			+ "\" can be parsed in multiple ways.");
+	#else
+		// Otherwise, sadly, we'll *have* be satisfied with just saying that there *is* an ambiguity.
+		static_assert(!verify_no_ambiguity().is_ambiguous, "Ambiguous configuration detected. Some inputs can be parsed in multiple ways.");
+	#endif
 };
 
 } // namespace GXGetOpt

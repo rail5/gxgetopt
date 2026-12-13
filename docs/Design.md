@@ -187,9 +187,7 @@ GXGetOpt prohibits configurations which create grammatical ambiguity. If an inpu
 
 One example of this is `short prefix + short option cluster` looking identical to `long prefix [ + long option]`. Suppose a short-option prefix is `ab` and a long-option prefix is `abc`: this configuration is only valid so long as no short option `c` is defined, in which event the input string `abc` would have two parses (`ab` [short prefix] + `c` [short option], and `abc` [long prefix] + [empty long option string]).
 
-GXGetOpt uses constexpr state machines to prove that a grammar is unambiguous at compile-time. Ambiguous user-defined grammars will not compile (as opposed to creating runtime errors).
-
-These constexpr ambiguity checks are much more efficient than you might expect. The check is $O(n^2)$ with regard to the number of state machines, but this number can only ever be $2$ or $4$. The check is then approximately $O(a^2 \times s)$ with regard to the size of the option alphabet and the number of states in each state machine, but this estimation assumes uniform distribution of the alphabet's symbols, which is not in fact the case for real-world option definitions. In practice, unambiguity is proven almost immediately for the vast majority of cases, as options are distinguished by different characters *very* early on in the check. Even with deliberately adversarial input (designed to be checked slowly), the cost of the check is only paid at compile-time, *never* by the end-user.
+GXGetOpt is able to verify non-ambiguity at compile-time through simple prefix-relation checks. The time complexity of this check is $O(\text{max prefix length} \times \log_2(\text{number of long-options}))$. This is effectively constant for realistic configurations, and extremely fast even for deliberately adversarial configurations.
 
 #### Summary
 
