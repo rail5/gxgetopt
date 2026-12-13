@@ -413,9 +413,69 @@ void test_help_formatting() {
 		"help formatting: adversarial wrap width",
 		"a formatted description line exceeded the requested width");
 
-	check(view.generateHelpStringLabel("/", "!") == "/x, !extraordinary <argument>",
+	check(view.generateHelpStringLabel("/", "!", '=') == "/x, !extraordinary <argument>",
 		"help formatting: custom prefixes",
 		"unexpected custom-prefix label");
+
+	GXGetOpt::OptionView optionalLongView{GXGetOpt::Option<'p', "profile", "Profile",
+		GXGetOpt::ArgumentRequirement::OptionalArgument, "name">{}};
+	check(optionalLongView.generateHelpStringLabel("/", "!", ':') == "/p, !profile[:name]",
+		"help formatting: custom long argument separator",
+		"optional long-option label did not use configured separator");
+}
+
+void test_long_argument_separator() {
+	using CustomSepParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"-", "--", false, "+", "++", ':'>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">,
+		GXGetOpt::Option<'c', "color", "Color", GXGetOpt::ArgumentRequirement::OptionalArgument, "color">
+	>;
+
+	CustomSepParser parser;
+	ArgumentVector args{"program", "--alpha", "--beta:blue", "--be:amber", "--beta", "green", "--color:red", "--color:", "--color"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> events;
+	while (auto opt = parser.next()) {
+		std::ostringstream line;
+		line << opt.getShortOption();
+		if (opt.hasArgument()) line << "=" << *opt.getArgument();
+		events.push_back(line.str());
+	}
+	check(events == std::vector<std::string>({"97", "98=blue", "98=amber", "98=green", "99=red", "99=", "99"}),
+		"long separator: custom ':' attached and detached argument forms",
+		"unexpected event sequence for custom long argument separator");
+
+	CustomSepParser adversarial;
+	ArgumentVector bad{"program", "--beta=cyan", "--alpha:bogus", "--color=violet", "--z:orange"};
+	adversarial.setInputSource(bad.size(), bad.data());
+	std::vector<std::string> badEvents;
+	while (auto opt = adversarial.next()) {
+		if (opt.isUnrecognizedOption()) badEvents.push_back("U=" + std::string(opt.getParsedOptionString()));
+		else badEvents.push_back("O=" + std::to_string(opt.getShortOption()));
+	}
+	check(badEvents == std::vector<std::string>({"U=beta=cyan", "U=alpha:bogus", "U=color=violet", "U=z"}),
+		"long separator: '=' no longer attaches when separator is ':'",
+		"expected unrecognized events for wrong separator or invalid no-arg attachment");
+
+	using NegatedParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"/", "!", true, "+", "~", ':'>,
+		GXGetOpt::Option<'b', "beta", "Beta", GXGetOpt::ArgumentRequirement::RequiredArgument, "value">
+	>;
+
+	NegatedParser negated;
+	ArgumentVector negatedArgs{"program", "~beta:blue", "+bgreen"};
+	negated.setInputSource(negatedArgs.size(), negatedArgs.data());
+	std::vector<std::string> negatedEvents;
+	while (auto opt = negated.next()) {
+		std::ostringstream line;
+		line << opt.getShortOption() << (opt.isNegated() ? "-neg" : "-pos");
+		if (opt.hasArgument()) line << "=" << *opt.getArgument();
+		negatedEvents.push_back(line.str());
+	}
+	check(negatedEvents == std::vector<std::string>({"98-neg=blue", "98-neg=green"}),
+		"long separator: custom separator composes with negated prefixes",
+		"expected negated long and short forms to retain argument parsing semantics");
 }
 
 struct NormalizedEvent {
@@ -811,6 +871,7 @@ int main() {
 	run("non-option arguments", test_non_option_arguments);
 	run("end-of-options edge cases", test_end_of_options_edge_cases);
 	run("help formatting", test_help_formatting);
+	run("long argument separator", test_long_argument_separator);
 	run("getopt_long parity", test_getopt_long_parity);
 	run("error handling", test_error_handling);
 	run("input sources", test_input_source_types);

@@ -127,9 +127,9 @@ short-terminal     = short-noarg
 
 long-option        = long-prefix, long-noarg
                    | long-prefix, long-optarg
-                   | long-prefix, long-optarg, "=", attached-value
+                   | long-prefix, long-optarg, long-arg-separator, attached-value
                    | long-prefix, long-reqarg, argv-separator, argv-token
-                   | long-prefix, long-reqarg, "=", attached-value ;
+                   | long-prefix, long-reqarg, long-arg-separator, attached-value ;
 
 terminator         = "--" ;
 
@@ -147,11 +147,14 @@ pre-operand = "-"
 post-operand = argv-token ;
 ```
 
-The EBNF for $G'$ is almost identical to that for $G$, except that the hard-coded `"-"` and `"--"` have been replaced with two more user-defined (constrained) classes: `short-prefix` and `long-prefix`.
+The EBNF for $G'$ is almost identical to that for $G$, except:
+
+1. The hard-coded `"-"` and `"--"` option prefixes have been replaced with two more user-defined (constrained) classes: `short-prefix` and `long-prefix`.
+2. The hard-coded `"="` separator (for providing attached arguments to long-options) has been replaced with another user-defined (constrained) class: `long-arg-separator`
 
 #### Constraints
 
-The classes `{short,long}-prefix` and `{short,long}-{no,opt,req}arg` are *user-defined* (configurable), and constrained.
+The classes `{short,long}-prefix`, `{short,long}-{no,opt,req}arg`, and `long-arg-separator` are *user-defined* (configurable), and constrained.
 
 ##### Prefix constraints
 
@@ -177,9 +180,17 @@ If a shortopt named `-` is defined, the end-of-options terminator `--` takes pre
 ##### Longopt constraints
 
 1. No two longopts may be identical. Again, this restriction is cross-class.
-2. A longopt may be any sequence of bytes, *not* containing `=`.
+2. A longopt may be any sequence of bytes, *not* containing the defined `long-arg-separator` character (default `"="`).
 
 In the case of GXGetOpt, identical identifiers (either short or long) are rejected at compile-time.
+
+##### Longopt argument separator constraints
+
+The longopt argument separator may be any single, printable, non-whitespace ASCII character. The default value is `=`.
+
+This separator is used to attach arguments directly to long options, e.g. `--long-opt=value` instead of `--long-opt value`.
+
+Long-option names *may not* contain the defined separator character.
 
 ##### Constraint against grammatical ambiguity
 
@@ -192,3 +203,21 @@ GXGetOpt is able to verify non-ambiguity at compile-time through simple prefix-r
 #### Summary
 
 An option grammar belongs to the set $G'$ if and only if it is defined by the above EBNF with an accompanying set of definitions for the `{short,long}-{no,opt,req}arg` classes and the `{short,long}-prefix` classes that satisfy the above constraints. All grammars that belong to $G$ also belong to $G'$.
+
+An interesting and useful fact is that *both* conventional Unix-style option parsing *and* conventional DOS-style option parsing are simply different special cases of GXGetOpt, and covered by the set $G'$.
+
+The conventional `getopt_long` class of grammars $G$ (the *nix style) is simply the special case that GXGetOpt is configured as:
+
+1. `short-prefix = "-"`
+2. `long-prefix = "--"`
+3. `long-arg-separator = "="`
+4. Negations disabled
+
+This configuration is also the *default* configuration in GXGetOpt.
+
+A DOS-style CLI option parser is just another special case of GXGetOpt configuration (although, there is no canonical/definitive convention analogous to `getopt_long`):
+
+1. All options configured long-only, even if single characters (this prevents option clustering, which is not conventional in DOS)
+2. `long-prefix = "/"`
+3. `long-arg-separator = ":"`
+4. Negations disabled, **or** negated long-prefix set to `"/-"` (negated options were/are rare in DOS, but generally used this form when present)

@@ -38,7 +38,7 @@ int main(int argc, char* argv[]) {
 	> parser;
 
 	parser.setInputSource(argc, argv);
-	std::string x = "default value";
+	std::string_view x = "default value";
 	std::filesystem::path outputFile;
 
 	while (auto opt = parser.next()) {
@@ -171,6 +171,46 @@ Warning options:
   error[=warning_option] Enable/disable treating warnings as errors
   help                   Display this help message
 ```
+
+### Case 5: DOS-style option parser
+
+```cpp
+using OptionParser = GXGetOpt::OptionParser<
+    GXGetOpt::ParserCFG<"-", "/", false, "+", "++", ':'>,
+	GXGetOpt::Option<1000, "h", "Display this help message">,
+	GXGetOpt::Option<1001, "x", "Set the value of x", GXGetOpt::OptionalArgument, "arg">
+>;
+
+OptionParser parser;
+
+parser.setInputSource(argc, argv);
+
+std::string_view x = "default";
+
+while (auto opt = parser.next()) {
+    switch (opt.getShortOption()) {
+        case 1001:
+            x = opt.getArgument().value_or("default value");
+            break;
+        case 1000:
+            std::cout << "Options:\n"
+              << parser.getHelpString();
+            break;
+    }
+}
+```
+
+The above configuration will recognize `/h`, `/x`, and `/x:argument`. Since options are long-only, they cannot be clustered. The short-prefix and the two negated prefixes are ignored, since all options are long-only and negations are disabled. The long-option-argument-separator character is configued to `:` instead of `=`, matching DOS conventions.
+
+The generated help menu (printed from `/h`) also prints the configured syntax:
+
+```
+$ program /h
+Options:
+  /h       Display this help message
+  /x[:arg] Set the value of x
+```
+
 
 ## License
 

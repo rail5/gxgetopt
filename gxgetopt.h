@@ -197,7 +197,7 @@ using ShortOpt = std::int32_t;
  * @brief A compile-time option definition
  *
  * @tparam short_opt The short option character, or otherwise a unique *non-negative* integer value to identify the option. Negative values are reserved for sentinels.
- * @tparam long_opt The long option string, or an empty string if no long option is desired. Must not contain '=' character.
+ * @tparam long_opt The long option string, or an empty string if no long option is desired. Must not contain the long argument separator character (default is '=').
  * @tparam description The description of the option, used for help text.
  * @tparam arg_requirement The requirement of an argument for the option. Can be NoArgument, RequiredArgument, or OptionalArgument.
  * @tparam placeholder_text The placeholder text for the argument, used for help text. Defaults to "arg".
@@ -220,7 +220,6 @@ struct Option {
 	static constexpr bool canBeParsedByLongOption() { return !longOption.empty(); }
 
 	static_assert(canBeParsedByShortOption() || canBeParsedByLongOption(), "Option must have at least one parseable short or long option.");
-	static_assert(!longOption.contains('='), "Long option cannot contain '=' character.");
 	static_assert(shortOption >= 0, "Short option must be non-negative. Negative values are reserved for sentinels.");
 };
 
@@ -267,7 +266,7 @@ struct OptionView {
 		argRequirement(arg_req),
 		argumentPlaceholder(placeholder) {}
 
-	constexpr std::string generateHelpStringLabel(std::string_view shortopt_prefix, std::string_view longopt_prefix) const {
+	constexpr std::string generateHelpStringLabel(std::string_view shortopt_prefix, std::string_view longopt_prefix, char long_argument_separator) const {
 		/*
 		Format (assuming shortopt_prefix = '-', longopt_prefix = '--'):
 		-x, --example <arg>
@@ -279,7 +278,7 @@ struct OptionView {
 		--example <arg>
 		--example
 		--example[=arg]
-		Obviously substitute the actual user-defined prefixes.
+		Obviously substitute the actual user-defined prefixes and long argument separator character for the above examples.
 		*/
 		std::string label;
 		if (canBeParsedByShortOption()) {
@@ -297,7 +296,7 @@ struct OptionView {
 			label += '>';
 		} else if (argRequirement == ArgumentRequirement::OptionalArgument) {
 			label += '[';
-			if (canBeParsedByLongOption()) label += '=';
+			if (canBeParsedByLongOption()) label += long_argument_separator;
 			label += argumentPlaceholder;
 			label += ']';
 		}
@@ -477,20 +476,24 @@ class ParsedOption {
 };
 
 /**
- * @brief Configuration for the OptionParser, specifying the prefixes for short and long options, as well as whether negated options are enabled and their prefixes.
+ * @brief Configuration for the OptionParser, specifying:
+ * - The prefixes for short and long options, as well as whether negated options are enabled and their prefixes
+ * - The character that separates long options from attached arguments (default is '=') [does not affect cases where the argument follows in the next argv element]
  *
  * @tparam ShortPrefix The prefix for short options (default is "-").
  * @tparam LongPrefix The prefix for long options (default is "--").
  * @tparam negatedOptionsEnabled Whether negated options are enabled (default is false).
  * @tparam negated_ShortPrefix The prefix for negated short options (default is "+").
  * @tparam negated_LongPrefix The prefix for negated long options (default is "++").
+ * @tparam LongArgumentSeparator The character that separates long options from attached arguments (default is '=').
  */
 template <
 	Helpers::FixedString ShortPrefix = "-",
 	Helpers::FixedString LongPrefix = "--",
 	bool negatedOptionsEnabled = false,
 	Helpers::FixedString negated_ShortPrefix = "+",
-	Helpers::FixedString negated_LongPrefix = "++"
+	Helpers::FixedString negated_LongPrefix = "++",
+	char LongArgumentSeparator = '='
 >
 struct ParserCFG {
 	static constexpr auto short_option_prefix = ShortPrefix;
@@ -498,6 +501,7 @@ struct ParserCFG {
 	static constexpr bool negated_options_enabled = negatedOptionsEnabled;
 	static constexpr auto negated_short_option_prefix = negated_ShortPrefix;
 	static constexpr auto negated_long_option_prefix = negated_LongPrefix;
+	static constexpr auto long_argument_separator = LongArgumentSeparator;
 
 	static_assert([]() consteval {
 		if (short_option_prefix.view() == long_option_prefix.view()) return false;
@@ -510,6 +514,8 @@ struct ParserCFG {
 		}
 		return true;
 	}(), "All option prefixes must be unique.");
+
+	static_assert(long_argument_separator >= 33 && long_argument_separator <= 126, "Long argument separator must be a printable (non-whitespace) ASCII character.");
 };
 
 template <class T>
@@ -519,6 +525,7 @@ concept parser_cfg_like = requires {
 	std::remove_cvref_t<T>::negated_options_enabled;
 	std::remove_cvref_t<T>::negated_short_option_prefix;
 	std::remove_cvref_t<T>::negated_long_option_prefix;
+	std::remove_cvref_t<T>::long_argument_separator;
 };
 
 /**
@@ -694,7 +701,7 @@ class OptionParser {
 				// Firstly, the list of long-options has been pre-sorted.
 				// 1. Set std::span scannable_opts = the list of long options
 				// 2. Set string_view to_scan = empty
-				// 3. Trim the user input string to the part before the first '=' character (if any)
+				// 3. Trim the user input string to the part before the first long_argument_separator character (if any)
 				//    If the resulting string is empty, return UnrecognizedOption
 				// 4. Find the lowest index in scannable_opts which starts with to_scan
 				//    This can be done with a binary search
@@ -704,7 +711,7 @@ class OptionParser {
 				//    (At this point, scannable_opts[0] is guaranteed to start with to_scan, so we don't need to check that)
 
 				std::span<const std::pair<std::string_view, const OptionView*>> scannable_opts(long_opts.data(), long_opts.size());
-				std::size_t equal_pos = current.find('=');
+				std::size_t equal_pos = current.find(config::long_argument_separator);
 				std::string_view to_scan = current.substr(0, equal_pos == std::string_view::npos ? current.size() : equal_pos);
 				if (to_scan.empty()) {
 					// Empty long option, invalid
@@ -736,8 +743,8 @@ class OptionParser {
 						nextArg();
 						return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type};
 					case ArgumentRequirement::RequiredArgument:
-						if (current.size() > to_scan.size() && current[to_scan.size()] == '=') {
-							// The argument is the rest of the current string after the '='
+						if (current.size() > to_scan.size() && current[to_scan.size()] == config::long_argument_separator) {
+							// The argument is the rest of the current string after the long argument separator (possibly empty)
 							std::string_view arg = current.substr(to_scan.size() + 1);
 							nextArg();
 							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type, arg};
@@ -754,8 +761,8 @@ class OptionParser {
 							}
 						}
 					case ArgumentRequirement::OptionalArgument:
-						if (current.size() > to_scan.size() && current[to_scan.size()] == '=') {
-							// The argument is the rest of the current string after the '=' (possibly empty)
+						if (current.size() > to_scan.size() && current[to_scan.size()] == config::long_argument_separator) {
+							// The argument is the rest of the current string after the long argument separator (possibly empty)
 							std::string_view arg = current.substr(to_scan.size() + 1);
 							nextArg();
 							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type, arg};
@@ -889,6 +896,13 @@ class OptionParser {
 			return true;
 		}(), "Duplicate option strings found in the provided options. Each option must have unique short and long option strings.");
 
+		static_assert([]() constexpr {
+			for (std::size_t i = 0; i < N; i++) {
+				if (!options[i].longOption.empty() && options[i].longOption.find(config::long_argument_separator) != std::string_view::npos) return false;
+			}
+			return true;
+		}(), "Long option strings cannot contain the long argument separator character. (Default is '=')");
+
 		static constexpr std::string generateHelpString_stdstring() {
 			/*
 			Format:
@@ -905,7 +919,7 @@ class OptionParser {
 			const std::size_t longest_label_length = []() consteval {
 				std::size_t max_length = 0;
 				for (const auto& opt : options) {
-					std::size_t length = opt.generateHelpStringLabel(config::short_option_prefix.view(), config::long_option_prefix.view()).length();
+					std::size_t length = opt.generateHelpStringLabel(config::short_option_prefix.view(), config::long_option_prefix.view(), config::long_argument_separator).length();
 					if (length > max_length) max_length = length;
 				}
 				return max_length;
@@ -920,7 +934,7 @@ class OptionParser {
 			const std::size_t description_column = print_descriptions_on_new_lines ? 4 : longest_label_length + 1;
 
 			for (const auto& opt : options) {
-				auto label = opt.generateHelpStringLabel(config::short_option_prefix.view(), config::long_option_prefix.view());
+				auto label = opt.generateHelpStringLabel(config::short_option_prefix.view(), config::long_option_prefix.view(), config::long_argument_separator);
 				result += "  ";
 				result += label;
 				std::size_t column = label.length();
@@ -1040,15 +1054,19 @@ class OptionParser {
 			};
 
 			auto validate_long_prefix_against_delta = [&](std::string_view delta) -> AmbiguityResult {
-				std::string_view delta_trim = delta.substr(0, delta.find('='));
+				std::string_view delta_trim = delta.substr(0, delta.find(config::long_argument_separator));
 
 				// Search for any long-option that starts with delta_trim. If any exist, then the grammar is ambiguous.
+				// (This also holds for the case that delta_trim is the empty string:
+				//  a token starting with `longer` (`shorter` + delta) matches both prefixes,
+				//  and the parser cannot determine which matched -- regardless of whether
+				//  the response to each match would be the same or different.)
 				auto it = std::lower_bound(long_opts.begin(), long_opts.end(), delta_trim, [](const auto& pair, std::string_view sv) { return pair.first < sv; });
 				bool ambiguous = (it != long_opts.end() && it->first.starts_with(delta_trim));
 				if (ambiguous) return {true, delta_trim, {}};
 				else return {false, {}, {}};
 
-				// With '=' in delta this is conservative:
+				// With long_argument_separator in delta this is conservative:
 				// delta_trim may be an ambiguous abbreviation (safe), or match a no-arg option (also safe)
 				// but this config is exotic enough that I think the conservatism is justified.
 			};
