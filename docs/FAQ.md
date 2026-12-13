@@ -124,13 +124,13 @@ Yes, absolutely. You need to call `setInputSource()` again to set a new input so
 
 ### Is `next()` thread-safe?
 
-That depends on whether the parser's input source is thread-local, and whether the *same parser* is used from multiple threads.
+That depends on whether the parser's input source is thread-safe, and whether the *same parser instance* is used from multiple threads.
 
-If the input source might be *modified* by another thread while parsing, then no. Concurrent reads (not writes) are safe.
+If the input source might be *modified* by another thread while parsing, then no. Concurrent *reads* are safe, but not concurrent writes.
 
-The same parser instance should not be used from multiple threads concurrently. A parser's state variables are not atomic or protected by mutexes, so concurrent calls to `next()` from multiple threads will result in undefined behavior.
+The same parser instance should not be used from multiple threads concurrently. A parser's state variables are not atomic or protected by mutexes, so concurrent calls to `next()` on the *same parser instance* from multiple threads will result in undefined behavior.
 
-However, multiple parser instances can be used concurrently from multiple threads, even with the same input source.
+However, multiple parser instances *can* be used concurrently from multiple threads, even with the same input source.
 
 ### How do I get the help string?
 
