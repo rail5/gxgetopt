@@ -30,4 +30,4 @@ compile-fail-test.v%: $(AMBIGUOUS_TESTS) ../gxgetopt.h
 	done
 
 clean:
-	rm -f test_gxgetopt
+	rm -f test_gxgetopt.v*
