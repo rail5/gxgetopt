@@ -1,0 +1,19 @@
+Source: gxgetopt
+Priority: optional
+Maintainer: rail5 <andrew@rail5.org>
+Homepage: https://github.com/rail5/gxgetopt
+Build-Depends: debhelper (>= 10.0.0)
+Standards-Version: 4.7.0
+Section: utils
+
+Package: gxgetopt-dev
+Architecture: all
+Depends: ${misc:Depends}
+Description: Header-only, compile-time-configured C++20 CLI option parser
+ GXGetOpt is a C++20, header-only, platform-agnostic, compile-time-configured
+ command-line option parser
+ .
+ The default configuration parses like getopt_long, but the parser can be
+ configured to parse exotic grammars, for example DOS-style options, or grammars
+ like that in GCC's flag configuration (where 'no-' prefixes are used to negate
+ options), or even more exotic grammars.
