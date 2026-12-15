@@ -152,6 +152,8 @@ The EBNF for $G'$ is almost identical to that for $G$, except:
 1. The hard-coded `"-"` and `"--"` option prefixes have been replaced with two more user-defined (constrained) classes: `short-prefix` and `long-prefix`.
 2. The hard-coded `"="` separator (for providing attached arguments to long-options) has been replaced with another user-defined (constrained) class: `long-arg-separator`
 
+The default configuration for GXGetOpt has `short-prefix = "-"`, `long-prefix = "--"`, and `long-arg-separator = "="`, which expands to an EBNF identical to that for the set $G$.
+
 #### Constraints
 
 The classes `{short,long}-prefix`, `{short,long}-{no,opt,req}arg`, and `long-arg-separator` are *user-defined* (configurable), and constrained.
@@ -161,8 +163,6 @@ The classes `{short,long}-prefix`, `{short,long}-{no,opt,req}arg`, and `long-arg
 1. There may be at most 2 short-prefixes and 2 long-prefixes
 2. No two prefixes may be identical. This is a cross-class constraint.
 3. A prefix is any sequence of bytes.
-
-The default configuration for GXGetOpt has `short-prefix = "-"` and `long-prefix = "--"`, which expands to an EBNF identical to that for the set $G$. These prefixes may be reconfigured to any strings at all.
 
 GXGetOpt can also be configured to add a second set of prefixes (one extra short-prefix and one extra long-prefix) called "negated prefixes." Negations are disabled by default, and if enabled, the defaults are `short-prefix = "-" | "+"` and `long-prefix = "--" | "++"`, where `+` and `++` are the negated forms of the short and long prefixes, respectively.
 
@@ -202,7 +202,7 @@ GXGetOpt is able to verify non-ambiguity at compile-time through simple prefix-r
 
 #### Summary
 
-An option grammar belongs to the set $G'$ if and only if it is defined by the above EBNF with an accompanying set of definitions for the `{short,long}-{no,opt,req}arg` classes and the `{short,long}-prefix` classes that satisfy the above constraints. All grammars that belong to $G$ also belong to $G'$.
+An option grammar belongs to the set $G'$ if and only if it is defined by the above EBNF with an accompanying set of definitions for the `{short,long}-{no,opt,req}arg` classes, the `{short,long}-prefix` classes, and the `long-arg-separator` character that satisfy the above constraints. All grammars that belong to $G$ also belong to $G'$.
 
 An interesting and useful fact is that *both* conventional Unix-style option parsing *and* conventional DOS-style option parsing are simply different special cases of GXGetOpt, and covered by the set $G'$.
 
