@@ -293,6 +293,49 @@ void test_negation() {
 		"expected one positive and one negated warning name");
 }
 
+void test_disallowed_negation() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"-", "--", true, "+", "++">,
+		GXGetOpt::Option<'x', "exclusive", "Cannot be negated", GXGetOpt::NoArgument, "arg", GXGetOpt::NotNegatable>
+	>;
+
+	Parser parser;
+	ArgumentVector args{"program", "-x", "+x", "--exclusive", "++exclusive"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> events;
+	while (auto opt = parser.next()) {
+		std::string event = opt.isDisallowedNegation() ? "D" : "O";
+		event += opt.isShortOption() ? "S" : "L";
+		event += opt.isNegated() ? "N:" : "P:";
+		event += opt.getParsedOptionString();
+		events.push_back(std::move(event));
+	}
+	check(events == std::vector<std::string>({"OSP:x", "DSN:x", "OLP:exclusive", "DLN:exclusive"}),
+		"negation: NotNegatable option rejects both negated forms",
+		"ordinary prefixes should parse, while negated short/long prefixes should return DisallowedNegation");
+
+	using RequiredParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"-", "--", true, "+", "++">,
+		GXGetOpt::Option<'r', "required", "Required but not negatable", GXGetOpt::RequiredArgument, "value", GXGetOpt::NotNegatable>
+	>;
+
+	auto reports_missing_before_disallowed_negation = [](std::string_view token, std::string_view expectedName) {
+		RequiredParser parser;
+		std::array<std::string_view, 1> args{token};
+		parser.setInputSource(std::span<const std::string_view>(args));
+		auto opt = parser.next();
+		return opt.isMissingRequiredArgument()
+			&& !opt.isDisallowedNegation()
+			&& opt.isNegated()
+			&& opt.getParsedOptionString() == expectedName
+			&& parser.next().isEndOfInput();
+	};
+	check(reports_missing_before_disallowed_negation("+r", "r")
+		&& reports_missing_before_disallowed_negation("++required", "required"),
+		"negation: missing required argument takes precedence over disallowed negation",
+		"negated short/long required options without arguments must report MissingRequiredArgument first");
+}
+
 void test_non_option_arguments() {
 	using Parser = GXGetOpt::OptionParser<
 		GXGetOpt::ParserCFG<>,
@@ -868,6 +911,7 @@ int main() {
 	run("short options", test_short_options);
 	run("long options", test_long_options);
 	run("negation", test_negation);
+	run("disallowed negation", test_disallowed_negation);
 	run("non-option arguments", test_non_option_arguments);
 	run("end-of-options edge cases", test_end_of_options_edge_cases);
 	run("help formatting", test_help_formatting);

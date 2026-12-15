@@ -28,6 +28,16 @@ Negated prefixes are an optional extension, disabled by default. When enabled, t
 
 The parser will report negated options in the same way as positive options, but the application logic can check whether an option was negated by calling `isNegated()` on the `ParsedOption` object.
 
+### What if I want some options to be negatable and some not?
+
+You can enable negated prefixes in the parser configuration, and then specify `can_be_negated = false` for any options which should not be negatable. If a negated prefix is received for an option which is not negatable, then the parser will return a `ParsedOption` object with the short option set to `Sentinel::DisallowedNegation`, and the application can handle this as desired.
+
+### What if I want to allow negated prefixes at one time, but disallow them at another time?
+
+Each call to `next()` takes a template parameter `parseNegations`, which defaults to `true`. By calling `next<false>()`, you can temporarily disable parsing of negated prefixes, even if they are enabled in the parser configuration.
+
+Under this configuration, the single parse will occur *as if* negations had been disabled in the parser configuration. This means that, depending on your parser configuration, they will either be treated as unrecognized options or as non-option arguments.
+
 ### How does the "long-option argument separator" work?
 
 The long-option argument separator is a single character which is used to attach arguments to long-options directly, instead of giving arguments as separate tokens.

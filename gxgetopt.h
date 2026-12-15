@@ -191,6 +191,17 @@ static constexpr ArgumentRequirement NoArgument = ArgumentRequirement::NoArgumen
 static constexpr ArgumentRequirement RequiredArgument = ArgumentRequirement::RequiredArgument;
 static constexpr ArgumentRequirement OptionalArgument = ArgumentRequirement::OptionalArgument;
 
+/**
+ * @brief Represents, for an individual option, whether that option can be negated (e.g., with a "+" or "no-" prefix).
+ */
+enum class Negatability : std::uint8_t {
+	Negatable = 0,
+	NotNegatable = 1,
+};
+
+static constexpr Negatability Negatable = Negatability::Negatable;
+static constexpr Negatability NotNegatable = Negatability::NotNegatable;
+
 using ShortOpt = std::int32_t;
 
 /**
@@ -201,13 +212,15 @@ using ShortOpt = std::int32_t;
  * @tparam description The description of the option, used for help text.
  * @tparam arg_requirement The requirement of an argument for the option. Can be NoArgument, RequiredArgument, or OptionalArgument.
  * @tparam placeholder_text The placeholder text for the argument, used for help text. Defaults to "arg".
+ * @tparam can_be_negated Whether this option is allowed to be specified with a negated prefix (such as "+" or "no-"). Defaults to Negatable. Only meaningful if the parser configuration has negations enabled.
  */
 template <
 	ShortOpt short_opt,
 	Helpers::FixedString long_opt,
 	Helpers::FixedString description,
-	ArgumentRequirement arg_requirement = ArgumentRequirement::NoArgument,
-	Helpers::FixedString placeholder_text = "arg"
+	ArgumentRequirement arg_requirement = NoArgument,
+	Helpers::FixedString placeholder_text = "arg",
+	Negatability can_be_negated = Negatable
 >
 struct Option {
 	static constexpr auto shortOption = short_opt;
@@ -215,6 +228,7 @@ struct Option {
 	static constexpr auto descriptionText = description;
 	static constexpr auto argumentPlaceholder = placeholder_text;
 	static constexpr ArgumentRequirement argRequirement = arg_requirement;
+	static constexpr bool isNegatable = can_be_negated == Negatability::Negatable;
 
 	static constexpr bool canBeParsedByShortOption() { return shortOption >= 33 && shortOption <= 126; } // Printable (non-whitespace) ASCII range
 	static constexpr bool canBeParsedByLongOption() { return !longOption.empty(); }
@@ -227,10 +241,11 @@ struct Option {
  * @brief Special sentinel values for ParsedOption::shortOption to indicate special cases.
  */
 enum Sentinel : std::int8_t {
-	NonOptionArgument = -1,
-	EndOfInput = -2,
-	MissingRequiredArgument = -3,
-	UnrecognizedOption = -4,
+	NonOptionArgument = -1, ///< Indicates that the parsed token is a non-option argument (positional argument).
+	EndOfInput = -2, ///< Indicates that the parser has reached the end of the input arguments.
+	MissingRequiredArgument = -3, ///< Indicates that the parsed option is missing a required argument.
+	UnrecognizedOption = -4, ///< Indicates that the parsed token is an unrecognized option (not defined in the parser configuration).
+	DisallowedNegation = -5, ///< Indicates that the parsed option is not allowed to be negated, but was specified with a negated prefix.
 };
 
 template <class T>
@@ -240,6 +255,7 @@ concept option_like = requires {
 	std::remove_cvref_t<T>::descriptionText;
 	std::remove_cvref_t<T>::argumentPlaceholder;
 	std::remove_cvref_t<T>::argRequirement;
+	std::remove_cvref_t<T>::isNegatable;
 };
 
 struct OptionView {
@@ -248,6 +264,7 @@ struct OptionView {
 	std::string_view description;
 	ArgumentRequirement argRequirement = ArgumentRequirement::NoArgument;
 	std::string_view argumentPlaceholder;
+	bool isNegatable = true;
 
 	constexpr bool canBeParsedByShortOption() const { return shortOption >= 33 && shortOption <= 126; } // Printable (non-whitespace) ASCII range
 	constexpr bool canBeParsedByLongOption() const { return !longOption.empty(); }
@@ -258,13 +275,15 @@ struct OptionView {
 		longOption(option.longOption),
 		description(option.descriptionText),
 		argRequirement(option.argRequirement),
-		argumentPlaceholder(option.argumentPlaceholder) {}
-	constexpr OptionView(ShortOpt short_opt, std::string_view long_opt, std::string_view desc, ArgumentRequirement arg_req, std::string_view placeholder) noexcept
+		argumentPlaceholder(option.argumentPlaceholder),
+		isNegatable(option.isNegatable) {}
+	constexpr OptionView(ShortOpt short_opt, std::string_view long_opt, std::string_view desc, ArgumentRequirement arg_req, std::string_view placeholder, bool negatable) noexcept
 		: shortOption(short_opt),
 		longOption(long_opt),
 		description(desc),
 		argRequirement(arg_req),
-		argumentPlaceholder(placeholder) {}
+		argumentPlaceholder(placeholder),
+		isNegatable(negatable) {}
 
 	constexpr std::string generateHelpStringLabel(std::string_view shortopt_prefix, std::string_view longopt_prefix, char long_argument_separator) const {
 		/*
@@ -462,6 +481,7 @@ class ParsedOption {
 		bool isEndOfInput() const { return shortOption == Sentinel::EndOfInput; }
 		bool isMissingRequiredArgument() const { return shortOption == Sentinel::MissingRequiredArgument; }
 		bool isUnrecognizedOption() const { return shortOption == Sentinel::UnrecognizedOption; }
+		bool isDisallowedNegation() const { return shortOption == Sentinel::DisallowedNegation; }
 
 		operator bool() const { return !isEndOfInput(); }
 	private:
@@ -596,6 +616,7 @@ class OptionParser {
 		 */
 		template <bool parseNegations = true>
 		ParsedOption next() {
+			// TODO(@rail5): Clean this mess up. It's *correct*, but not readable.
 			if (current_index >= max_index) return ParsedOption{Sentinel::EndOfInput, "", PrefixType::NONE};
 
 			std::string_view current = fetchCurrentArg();
@@ -643,6 +664,20 @@ class OptionParser {
 				return ParsedOption{Sentinel::UnrecognizedOption, full_input, this_prefix_type};
 			}
 
+			auto make_option_result = [this_prefix_type](
+				const OptionView* recognized_option,
+				std::string_view actual_input,
+				std::optional<std::string_view> arg = std::nullopt
+			) -> ParsedOption {
+				if constexpr (parseNegations) {
+					if (is_negated_prefix(this_prefix_type) && !recognized_option->isNegatable) {
+						// The option is not allowed to be negated, but was specified with a negated prefix.
+						return ParsedOption{Sentinel::DisallowedNegation, actual_input, this_prefix_type};
+					}
+				}
+				return ParsedOption{recognized_option->shortOption, actual_input, this_prefix_type, arg};
+			};
+
 			if (is_short_prefix(this_prefix_type) && !parse_as_nonoption_arg) {
 				char c = current[0];
 				// binary search for the short option in the sorted array of short options
@@ -656,7 +691,6 @@ class OptionParser {
 					return ParsedOption{Sentinel::UnrecognizedOption, current.substr(0, 1), this_prefix_type};
 				}
 				// Recognized short option
-				auto shortOpt = it->first;
 				std::string_view received = current.substr(0, 1); // The short option character
 				ArgumentRequirement arg_req = it->second->argRequirement;
 				switch (arg_req) {
@@ -668,21 +702,21 @@ class OptionParser {
 							// This was the last short option in the cluster, so we can move on to the next argument
 							nextArg();
 						}
-						return ParsedOption{shortOpt, received, this_prefix_type};
+						return make_option_result(it->second, received);
 					case ArgumentRequirement::RequiredArgument:
 						// The argument is the rest of the current string, or the next argument if there is nothing left in the current string
 						if (current_short_option_index + 1 < full_input.length()) {
 							// The argument is the rest of the current string
 							std::string_view arg = current.substr(1);
 							nextArg();
-							return ParsedOption{shortOpt, received, this_prefix_type, arg};
+							return make_option_result(it->second, received, arg);
 						} else {
 							// The argument is the next argument, if there is one
 							nextArg();
 							if (current_index < max_index) {
 								std::string_view arg = fetchCurrentArg();
 								nextArg();
-								return ParsedOption{shortOpt, received, this_prefix_type, arg};
+								return make_option_result(it->second, received, arg);
 							} else {
 								// No more arguments available
 								return ParsedOption{Sentinel::MissingRequiredArgument, received, this_prefix_type};
@@ -693,7 +727,7 @@ class OptionParser {
 						// It CANNOT be the next argument, a) because that would be ambiguous, and b) that would be inconsistent with getopt_long.
 						std::string_view arg = current.substr(1);
 						nextArg();
-						return ParsedOption{shortOpt, received, this_prefix_type, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg}};
+						return make_option_result(it->second, received, arg.empty() ? std::nullopt : std::optional<std::string_view>{arg});
 				}
 			} else if (is_long_prefix(this_prefix_type) && !parse_as_nonoption_arg) {
 				// To replicate getopt_long's "abbreviated" behavior
@@ -741,20 +775,20 @@ class OptionParser {
 							return ParsedOption{Sentinel::UnrecognizedOption, current, this_prefix_type};
 						}
 						nextArg();
-						return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type};
+						return make_option_result(scannable_opts[0].second, to_scan);
 					case ArgumentRequirement::RequiredArgument:
 						if (current.size() > to_scan.size() && current[to_scan.size()] == config::long_argument_separator) {
 							// The argument is the rest of the current string after the long argument separator (possibly empty)
 							std::string_view arg = current.substr(to_scan.size() + 1);
 							nextArg();
-							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type, arg};
+							return make_option_result(scannable_opts[0].second, to_scan, arg);
 						} else {
 							// The argument is the next argument, if there is one
 							nextArg();
 							if (current_index < max_index) {
 								std::string_view arg = fetchCurrentArg();
 								nextArg();
-								return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type, arg};
+								return make_option_result(scannable_opts[0].second, to_scan, arg);
 							} else {
 								// No more arguments available
 								return ParsedOption{Sentinel::MissingRequiredArgument, to_scan, this_prefix_type};
@@ -765,11 +799,11 @@ class OptionParser {
 							// The argument is the rest of the current string after the long argument separator (possibly empty)
 							std::string_view arg = current.substr(to_scan.size() + 1);
 							nextArg();
-							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type, arg};
+							return make_option_result(scannable_opts[0].second, to_scan, arg);
 						} else {
 							// There is no argument, and it cannot be the next argument, so we just return the option with no argument.
 							nextArg();
-							return ParsedOption{scannable_opts[0].second->shortOption, to_scan, this_prefix_type, std::nullopt};
+							return make_option_result(scannable_opts[0].second, to_scan, std::nullopt);
 						}
 				}
 			} else {
@@ -882,7 +916,8 @@ class OptionParser {
 				Options::longOption.view(),
 				Options::descriptionText.view(),
 				Options::argRequirement,
-				Options::argumentPlaceholder.view()
+				Options::argumentPlaceholder.view(),
+				Options::isNegatable
 			}...
 		}};
 

@@ -35,6 +35,7 @@ enum Sentinel : std::int8_t {
 	EndOfInput,
 	MissingRequiredArgument,
 	UnrecognizedOption,
+	DisallowedNegation,
 };
 ```
 
@@ -43,6 +44,12 @@ These are values that might be assigned to `ParsedOption::shortOption` to indica
 The particular numeric values of these sentinels are not guaranteed to be stable across versions, so you should not rely on them. Instead, use the named constants. The only thing which is guaranteed is that they are *negative* values, and that they are distinct from each other.
 
 Each of the sentinel names are relatively self-explanatory; one meaningful difference exists for `Sentinel::EndOfInput`: `EndOfInput` is the only sentinel which is not returned in response to an input token. Instead, it's returned *after* all input tokens have been consumed.
+
+ - `Sentinel::NonOptionArgument` - indicates that the parsed option is a non-option argument (a positional argument)
+ - `Sentinel::EndOfInput` - indicates that the end of the input stream has been reached
+ - `Sentinel::MissingRequiredArgument` - indicates that an option was received which requires an argument, but no argument was provided
+ - `Sentinel::UnrecognizedOption` - indicates that an unrecognized option was received
+ - `Sentinel::DisallowedNegation` - indicates that an option was received with a negated prefix, but the option was defined as not allowing negation
 
 ## `ParsedOption`
 
@@ -90,7 +97,7 @@ Returns `true` if this ParsedOption object represents the end of the input strea
 
 #### `bool isMissingRequiredArgument() const`
 
-Returns `true` if this ParsedOption object represents a missing required argument. This is simply a check for `getShortOption() == Sentinel::MissingRequiredArgument`.
+Returns `true` if this option requires an argument but none was provided. This is simply a check for `getShortOption() == Sentinel::MissingRequiredArgument`.
 
 If `isMissingRequiredArgument()` returns `true`, then `getParsedOptionString()` will contain the string_view of the option which was missing its required argument.
 
@@ -99,6 +106,10 @@ If `isMissingRequiredArgument()` returns `true`, then `getParsedOptionString()` 
 Returns `true` if this ParsedOption object represents an unrecognized option. This is simply a check for `getShortOption() == Sentinel::UnrecognizedOption`.
 
 If `isUnrecognizedOption()` returns `true`, then `getParsedOptionString()` will contain the string_view of the unrecognized option.
+
+#### `bool isDisallowedNegation() const`
+
+Returns `true` if this option was received with a negated prefix, but the option was defined as not allowing negation. This is simply a check for `getShortOption() == Sentinel::DisallowedNegation`.
 
 #### `operator bool() const`
 
@@ -155,6 +166,10 @@ Then the help string will include: `--output <file>`
  - The placeholder text is `"file"`
 
 Then the help string will include: `--output[=file]`
+
+#### `can_be_negated`
+
+Indicates whether this option can be negated. Defaults to `GXGetOpt::Negatable` if unspecified. Only meaningful if the parser configuration enables negated prefixes. If set to `GXGetOpt::NotNegatable`, then this option will be rejected with `Sentinel::DisallowedNegation` if it is received with a negated prefix.
 
 ### Validation constraints
 
