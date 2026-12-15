@@ -30,7 +30,14 @@ The parser will report negated options in the same way as positive options, but 
 
 ### What if I want some options to be negatable and some not?
 
-You can enable negated prefixes in the parser configuration, and then specify `can_be_negated = false` for any options which should not be negatable. If a negated prefix is received for an option which is not negatable, then the parser will return a `ParsedOption` object with the short option set to `Sentinel::DisallowedNegation`, and the application can handle this as desired.
+You can enable negated prefixes in the parser configuration, and then set `GXGetOpt::NotNegatable` for any options which should not be negatable. For example:
+
+```cpp
+GXGetOpt::Option<'h', "help", "Display this help message",
+        GXGetOpt::NoArgument, "", GXGetOpt::NotNegatable>
+```
+
+If a negated prefix is received for an option which is not negatable, then the parser will return a `ParsedOption` object with the short option set to `Sentinel::DisallowedNegation`, and the application can handle this as desired.
 
 ### What if I want to allow negated prefixes at one time, but disallow them at another time?
 
