@@ -160,7 +160,7 @@ Then the help string will include: `--output[=file]`
 
 If any validation checks fail, the program will fail to compile.
 
-The following constraints are enforcedy:
+The following constraints are enforced:
 
  - The `short_opt` must not be negative.
  - At least one of `short_opt` or `long_opt` must be **parseable**. A parseable short-option is a single printable, non-whitespace ASCII character. A parseable long-option is a non-empty string.
