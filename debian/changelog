@@ -1,3 +1,27 @@
+gxgetopt (0.9.1) unstable; urgency=medium
+
+  * Feature: Individual options can be specified non-negatable despite
+    parser cfg
+    Add a template parameter `can_be_negated` to the end of Option<...>
+    If an option is specified as NotNegatable, and negations are enabled
+    in the parser configuration, and this option is received with a
+    negated prefix, the ParsedOption returned by the parser reports
+    Sentinel::DisallowedNegation.
+    This means that we can disable/enable negations at 3 levels of
+    granularity:
+      1. For the entire parser:
+         Disabling negations in the parser configuration disables it for
+         ALL options and EVERY parse.
+      2. For an individual parse:
+         Calling next<false>() disables negations for ALL options on a
+         SINGLE parse.
+      3. For an individual option:
+         Setting an option as NonNegatable disables negations for ONE
+         option across EVERY parse.
+    Update docs and tests accordingly
+
+ -- rail5 <andrew@rail5.org>  Tue, 15 Dec 2026 11:42:40 +0800
+
 gxgetopt (0.9.0) unstable; urgency=low
 
   * Initial release
