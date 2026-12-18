@@ -6,6 +6,12 @@
 
 Yes, fully. GXGetOpt is a header-only library, and it has no dependencies on any platform-specific libraries or APIs. It is written in standard C++20, and it should compile and run on any platform with a conforming C++20 compiler.
 
+### Does it allocate?
+
+No, GXGetOpt **never** performs any runtime dynamic memory allocation.
+
+At **compile-time**, `std::string` and `std::vector` are used to create and validate the parser configuration and help string. These are compile-time constructs; the results of these computations are stored in `constexpr` variables which are read-only at runtime, and do not require any dynamic memory allocation.
+
 ### What is the relationship between GXGetOpt and `getopt_long`?
 
 GXGetOpt is a parser generator for a strict superset of grammars parseable by `getopt_long`. The default configuration of GXGetOpt parses like `getopt_long`, and the test suite covers `getopt_long` parity. See [Design](Design.md) for more details.

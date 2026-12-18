@@ -1,6 +1,6 @@
 # GXGetOpt
 
-GXGetOpt is a C++20, header-only, platform-agnostic, compile-time-configured command-line option parser.
+GXGetOpt is a C++20, header-only, platform-agnostic, zero-allocation, compile-time-configured command-line option parser.
 
 GXGetOpt (**G**eneralized, e**X**tended getopt) is properly viewed as a *parser generator* for a strict superset of grammars parseable by `getopt_long`. See [Design](docs/Design.md) for an explanation of this.
 
