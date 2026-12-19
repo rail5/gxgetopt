@@ -229,6 +229,89 @@ void test_long_options() {
 		"--alpha and --alphabet must be exact matches, while --alph must be ambiguous");
 }
 
+void test_parsed_prefix_string() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"/", "//", true, "+", "no-">,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta">
+	>;
+
+	Parser parser;
+	ArgumentVector args{"program", "/ababd", "//alpha", "+bad", "no-alpha", "//unknown", "operand"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> prefixes;
+	bool prefixedViewsPointIntoInput = true;
+	while (auto opt = parser.next()) {
+		std::string_view prefix = opt.getParsedPrefixString();
+		prefixes.emplace_back(prefix);
+		if (!prefix.empty()) {
+			bool pointsIntoInput = false;
+			for (const std::string& input : args.storage) {
+				pointsIntoInput |= prefix.data() == input.data();
+			}
+			prefixedViewsPointIntoInput &= pointsIntoInput;
+		}
+	}
+	check(prefixes == std::vector<std::string>({"/", "/", "/", "/", "/", "//", "+", "+", "+", "no-", "//", ""}),
+		"parsed prefix string: short, long, negated, unknown, and non-option inputs",
+		"expected each result to preserve its exact prefix, or return an empty prefix when none was present");
+	check(prefixedViewsPointIntoInput,
+		"parsed prefix string: prefixed results are views into the original input");
+
+	auto end = parser.next();
+	check(end.isEndOfInput() && end.getParsedPrefixString().empty(),
+		"parsed prefix string: end of input has no prefix");
+}
+
+void test_parsed_option_string() {
+	using Parser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'a', "alpha", "Alpha">,
+		GXGetOpt::Option<'b', "beta", "Beta">,
+		GXGetOpt::Option<'c', "color", "Color">,
+		GXGetOpt::Option<'d', "data", "Data", GXGetOpt::RequiredArgument, "value">,
+		GXGetOpt::Option<200, "output", "Output", GXGetOpt::RequiredArgument, "file">
+	>;
+
+	Parser parser;
+	ArgumentVector args{"program", "-abc", "-dVALUE", "--output=file", "operand", "-"};
+	parser.setInputSource(args.size(), args.data());
+	std::vector<std::string> optionStrings;
+	bool optionViewsPointIntoInput = true;
+	std::vector<const char*> expectedViewStarts{
+		args.storage[1].data() + 1,
+		args.storage[1].data() + 2,
+		args.storage[1].data() + 3,
+		args.storage[2].data() + 1,
+		args.storage[3].data() + 2
+	};
+	std::size_t optionIndex = 0;
+	while (auto opt = parser.next()) {
+		std::string_view option = opt.getParsedOptionString();
+		optionStrings.emplace_back(option);
+		if (optionIndex < expectedViewStarts.size()) {
+			optionViewsPointIntoInput &= option.data() == expectedViewStarts[optionIndex];
+		}
+		++optionIndex;
+	}
+	check(optionStrings == std::vector<std::string>({"a", "b", "c", "d", "output", "", ""}),
+		"parsed option string: excludes prefixes, attached arguments, and other cluster options",
+		"expected each option string alone, and empty strings for positional arguments");
+	check(optionViewsPointIntoInput,
+		"parsed option string: option strings are views into the original input");
+
+	using PrefixOnlyParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<"//", "!!">,
+		GXGetOpt::Option<'a', "alpha", "Alpha">
+	>;
+	PrefixOnlyParser prefixOnlyParser;
+	ArgumentVector prefixOnlyArgs{"program", "//"};
+	prefixOnlyParser.setInputSource(prefixOnlyArgs.size(), prefixOnlyArgs.data());
+	auto prefixOnly = prefixOnlyParser.next();
+	check(prefixOnly.isUnrecognizedOption() && prefixOnly.getParsedOptionString().empty(),
+		"parsed option string: prefix without an option has an empty option string");
+}
+
 void test_negation() {
 	using Parser = GXGetOpt::OptionParser<
 		GXGetOpt::ParserCFG<"/", "!", true, "+", "~">,
@@ -910,6 +993,8 @@ int main() {
 
 	run("short options", test_short_options);
 	run("long options", test_long_options);
+	run("parsed prefix string", test_parsed_prefix_string);
+	run("parsed option string", test_parsed_option_string);
 	run("negation", test_negation);
 	run("disallowed negation", test_disallowed_negation);
 	run("non-option arguments", test_non_option_arguments);

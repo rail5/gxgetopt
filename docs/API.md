@@ -63,7 +63,19 @@ Returns the short option identity of the parsed option (that is, the short-opt c
 
 #### `std::string_view getParsedOptionString() const`
 
-Returns the actual input token that was parsed. This string_view contains *only* the characters of the input token: not the prefix, not any other clustered short options, and not any attached argument. E.g., if the input token was `--output=file`, then `getParsedOptionString()` will return `output`.
+Returns the actual option string that was parsed. This string_view contains *only* the characters of the option itself, and does not include any prefix, argument, or other clustered short options.
+
+E.g., if the input token was `--output=file`, then `getParsedOptionString()` will return `output`. Or, if the input token was a short-option cluster like `-abc`, then `getParsedOptionString()` will return `a` for the first option, `b` for the second option, and `c` for the third option.
+
+This is a view into the original input token.
+
+#### `std::string_view getParsedPrefixString() const`
+
+Returns the actual prefix that was parsed. This string_view contains *only* the characters of the prefix.
+
+E.g., if the input token was `--output=file`, then `getParsedPrefixString()` will return `--`.
+
+This is a view into the original input token.
 
 #### `const std::optional<std::string_view>& getArgument() const`
 
