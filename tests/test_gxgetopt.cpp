@@ -31,6 +31,48 @@ void check(bool condition, std::string_view testName) {
 	check(condition, testName, "assertion failed");
 }
 
+template <std::size_t FirstCount, std::size_t SecondCount>
+consteval auto make_repeated_words(char first, char second) {
+	GXGetOpt::Helpers::FixedString<FirstCount + SecondCount + 2> text;
+	text.append(first, FirstCount);
+	text.append(' ');
+	text.append(second, SecondCount);
+	return text;
+}
+
+template <std::size_t Count>
+consteval auto make_repeated_text(char character) {
+	GXGetOpt::Helpers::FixedString<Count + 5> text;
+	text.append(character, Count);
+	text.append(" end");
+	return text;
+}
+
+template <std::size_t Count>
+consteval auto make_repeated_string(char character) {
+	GXGetOpt::Helpers::FixedString<Count + 1> text;
+	text.append(character, Count);
+	return text;
+}
+
+using ShortWordOptionParser = GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<>,
+	GXGetOpt::Option<'x', "", "Main">
+>;
+static_assert(ShortWordOptionParser::getHelpString() == "  -x Main\n");
+
+using ShortWordHelpTextParser = GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<>,
+	GXGetOpt::HelpText<"Main options:">
+>;
+static_assert(ShortWordHelpTextParser::getHelpString() == "Main options:\n");
+
+using EmptyDescriptionParser = GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<>,
+	GXGetOpt::Option<'z', "z", "">
+>;
+static_assert(EmptyDescriptionParser::getHelpString() == "  -z, --z \n");
+
 void reset_getopt_state() {
 	// BSD-style libc implementations use optreset + optind=1.
 	// GNU libc (and Haiku's getopt_long implementation) uses optind=0 for full reinitialization.
@@ -538,6 +580,56 @@ void test_help_formatting() {
 	check(allWithin,
 		"help formatting: adversarial wrap width",
 		"a formatted description line exceeded the requested width");
+	GXGetOpt::OptionView spacingView{GXGetOpt::Option<'s', "", "abc xxxxxxxx">{}};
+	auto spacingLines = spacingView.formatDescriptionLines(3, 10);
+	check(spacingLines == std::vector<std::string>({"abc xx-", "xxxxxx"}),
+		"help formatting: separator before a split long word",
+		"a long word following text must be separated and remain within the requested width");
+
+	using BoundaryOptionParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'x', "", make_repeated_words<74, 76>('a', 'b')>
+	>;
+	const std::string optionHelp(BoundaryOptionParser::getHelpString());
+	const std::string expectedOptionText = "  -x " + std::string(72, 'a')
+		+ "-\n     aa " + std::string(69, 'b') + "-\n     " + std::string(7, 'b') + "\n";
+	check(optionHelp == expectedOptionText,
+		"help formatting: option long-word boundary",
+		"option lines should respect the total-width limit and preserve a word separator");
+
+	using NewlineDescriptionParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::Option<'x', make_repeated_string<60>('l'), make_repeated_string<80>('d')>
+	>;
+	const std::string newlineDescriptionHelp(NewlineDescriptionParser::getHelpString());
+	const std::string expectedNewlineDescription = "  -x, --" + std::string(60, 'l')
+		+ "\n    " + std::string(73, 'd') + "-\n    " + std::string(7, 'd') + "\n";
+	check(newlineDescriptionHelp == expectedNewlineDescription,
+		"help formatting: wrapped option description on a separate label line",
+		"first and continuation lines should use the same four-column indentation and fit 78 columns");
+
+	using BoundaryHelpTextParser = GXGetOpt::OptionParser<
+		GXGetOpt::ParserCFG<>,
+		GXGetOpt::HelpText<make_repeated_text<77>('c')>
+	>;
+	const std::string helpText(BoundaryHelpTextParser::getHelpString());
+	check(helpText == std::string(77, 'c') + "\nend\n",
+		"help formatting: help-text word boundary",
+		"a word that fits on a fresh line should wrap intact instead of splitting at one remaining column");
+
+	constexpr std::string_view shortOptionHelp = ShortWordOptionParser::getHelpString();
+	check(shortOptionHelp == "  -x Main\n",
+		"help formatting: constexpr short option-description word",
+		"short option descriptions should be emitted intact");
+
+	constexpr std::string_view shortHelpText = ShortWordHelpTextParser::getHelpString();
+	check(shortHelpText == "Main options:\n",
+		"help formatting: constexpr short HelpText word",
+		"short help text should be emitted intact");
+	const std::string emptyDescriptionHelp(EmptyDescriptionParser::getHelpString());
+	check(emptyDescriptionHelp == "  -z, --z \n",
+		"help formatting: empty option description",
+		"empty descriptions should print their label and newline without indexing an empty line list");
 
 	check(view.generateHelpStringLabel("/", "!", '=') == "/x, !extraordinary <argument>",
 		"help formatting: custom prefixes",

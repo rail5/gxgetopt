@@ -1,3 +1,17 @@
+gxgetopt (0.9.3) unstable; urgency=medium
+
+  * Feature: Optional inline HelpText sections
+    Add FixedString-backed HelpText<"..."> and HelpTextView, let 
+    OptionParser accept option_or_helptext_like... entries.
+    The effect of this is that the library user has greater control over
+    the generated help string, and can add arbitrary text sections which
+    will be formatted and printed in the order they were given. This is
+    useful for dividing options into sections, giving general headers,
+    example uses, etc.
+    HelpText entries are emitted unindented and wrapped at column 78.
+
+ -- rail5 <andrew@rail5.org>  Thu, 31 Dec 2026 20:34:05 +0800
+
 gxgetopt (0.9.2) unstable; urgency=medium
 
   * Feature: add ParsedOption::getParsedPrefixString()

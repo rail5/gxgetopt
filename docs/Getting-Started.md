@@ -51,7 +51,7 @@ A prefix may be empty, in which case options of that type are specified *without
 
 ## Defining a parser
 
-A parser is defined at compile time using the `GXGetOpt::OptionParser<config, ...Options>` template:
+A parser is defined at compile time using the `GXGetOpt::OptionParser<config, ...OptionsAndHelpText>` template. Its template arguments can contain option definitions and optional `GXGetOpt::HelpText<...>` entries:
 
 ```cpp
 GXGetOpt::OptionParser<
@@ -61,6 +61,29 @@ GXGetOpt::OptionParser<
 	GXGetOpt::Option<1000, "set-x", "Set the value of x", GXGetOpt::OptionalArgument, "value">
 > parser;
 ```
+
+### Add custom help text
+
+Use `GXGetOpt::HelpText<"...">` entries to add compile-time headings, usage notes, or examples to the generated help string. They are display-only: they do not define options or affect parsing. Place them before, between, or after option definitions to control where the text appears in `Parser::getHelpString()`:
+
+```cpp
+#include "gxgetopt.h"
+#include <iostream>
+
+using HelpParser = GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<>,
+	GXGetOpt::HelpText<"Usage: tool [options]">,
+	GXGetOpt::HelpText<"\nOptions:">,
+	GXGetOpt::Option<'o', "output", "Write output", GXGetOpt::RequiredArgument, "file">,
+	GXGetOpt::HelpText<"\nExample: tool --output result.txt">
+>;
+
+int main() {
+	std::cout << HelpParser::getHelpString();
+}
+```
+
+`HelpText` and option descriptions appear in declaration order. The generated help text is formatted to wrap at column 78; use `\n` in a `HelpText` string to force a line break.
 
 ## Parsing
 

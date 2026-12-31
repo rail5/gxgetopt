@@ -163,7 +163,9 @@ The help string is generated at *compile-time*, and can be retrieved by calling 
 std::cout << "Options:\n" << Parser::getHelpString();
 ```
 
-The help string is returned as a `std::string_view`, and has a terminating newline.
+The help string is returned as a `std::string_view`. Each emitted line ends with a newline character; if the parser generates no help output, the view is empty.
+
+To add section headings, usage notes, or examples, include `GXGetOpt::HelpText<"...">` entries among the parser's option definitions. They appear in declaration order and do not affect which options the parser recognizes. See the [API reference](API.md#helptext) for syntax and formatting details.
 
 ## Compile-time failures
 

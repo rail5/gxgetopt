@@ -244,6 +244,75 @@ Options:
   /x[:arg] Set the value of x
 ```
 
+## Help text formatting
+
+GXGetOpt automatically generates a help string at compile-time based on the provided option definitions and parser configuration. The generated help string is pre-formatted to wrap at column 78, aligns the option identifiers and descriptions in a readable way, and has a terminating newline. It is suitable for direct printing to `stdout` or `stderr`.
+
+Each option is printed in the order it was defined in the parser configuration. The options are printed as:
+
+ - Short-option prefix + short option character (if defined)
+ - Long-option prefix + long option string (if defined)
+ - Argument placeholder (if the option takes an argument). The format of the placeholder also indicates whether the argument is required or optional, and how to specify the argument.
+ - Description text, wrapped at column 78 and aligned with other descriptions.
+
+You can also insert "HelpText" sections before/after/between options in the parser definition, which will also be formatted to wrap at column 78 and will be printed in the same position in the help string as they were defined in the parser configuration.
+
+For example:
+
+```cpp
+GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<>,
+
+	GXGetOpt::HelpText<"Options:">,
+
+	GXGetOpt::Option<'h', "help", "Display this help message\nHere is a forced second line for the description">,
+
+	GXGetOpt::HelpText<"\nOptions with arguments:">,
+
+	GXGetOpt::Option<'x', "set-x", "Set the value of x", GXGetOpt::OptionalArgument, "arg">,
+	GXGetOpt::Option<'o', "output", "Output file", GXGetOpt::RequiredArgument, "file">,
+
+	GXGetOpt::HelpText<"\nShort-only options:">,
+
+	GXGetOpt::Option<'v', "", "Verbose mode">,
+	GXGetOpt::Option<'a', "", "Set the value of a", GXGetOpt::RequiredArgument, "arg">,
+	GXGetOpt::Option<'b', "", "Optionally set the value of b", GXGetOpt::OptionalArgument, "arg">,
+
+	GXGetOpt::HelpText<"\nLong-only options:">,
+
+	GXGetOpt::Option<1000, "long-only", "A long-only option">,
+	GXGetOpt::Option<1001, "long-with-arg", "A long option with a required argument", GXGetOpt::RequiredArgument, "arg">,
+	GXGetOpt::Option<1002, "long-with-optional-arg", "A long option with an optional argument", GXGetOpt::OptionalArgument, "arg">,
+
+	GXGetOpt::HelpText<"\nThis is a very long bit of text that will be wrapped at column 78 and formatted across multiple lines.">
+>
+```
+
+Produces the following help string:
+
+```
+Options:
+  -h, --help                     Display this help message
+                                 Here is a forced second line for the
+                                 description
+
+Options with arguments:
+  -x, --set-x[=arg]              Set the value of x
+  -o, --output <file>            Output file
+
+Short-only options:
+  -v                             Verbose mode
+  -a <arg>                       Set the value of a
+  -b[arg]                        Optionally set the value of b
+
+Long-only options:
+  --long-only                    A long-only option
+  --long-with-arg <arg>          A long option with a required argument
+  --long-with-optional-arg[=arg] A long option with an optional argument
+
+This is a very long bit of text that will be wrapped at column 78 and
+formatted across multiple lines.
+```
 
 ## License
 

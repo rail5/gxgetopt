@@ -235,9 +235,34 @@ The following constraints are enforced on parser configuration:
  - If `NegatedOptionsEnabled` is `false`, then `NegatedShortPrefix` and `NegatedLongPrefix` are ignored, and may be empty or equal to other prefixes.
  - The long-option argument separator character must be a printable, non-whitespace ASCII character (decimal values 33-126).
 
-## `OptionParser<config, ...Options>`
+## `HelpText`
 
-The `OptionParser<config, ...Options>` type is the main parser type. The defined *type* (including template parameters) is a compile-time description of the parser, including its configuration and the options it recognizes. The *instance* of this type is the runtime parser object, which holds the parser state and performs the parsing.
+`GXGetOpt::HelpText<text>` is a compile-time help-output element. Its `text` template argument is a string literal. It adds text to `getHelpString()` but does not define an option and does not affect parsing.
+
+Use it among the `Option<...>` template arguments of an `OptionParser`. HelpText entries and option entries are rendered in the order they appear:
+
+```cpp
+#include "gxgetopt.h"
+#include <iostream>
+
+using HelpParser = GXGetOpt::OptionParser<
+	GXGetOpt::ParserCFG<>,
+	GXGetOpt::HelpText<"Usage: tool [options]">,
+	GXGetOpt::HelpText<"\nOptions:">,
+	GXGetOpt::Option<'o', "output", "Write output", GXGetOpt::RequiredArgument, "file">,
+	GXGetOpt::HelpText<"\nExample: tool --output result.txt">
+>;
+
+int main() {
+	std::cout << HelpParser::getHelpString();
+}
+```
+
+HelpText is formatted to wrap at column 78. A newline (`\n`) forces a line break; other whitespace separates words and is normalized. A word longer than the available line width may be hyphenated across lines. Use HelpText for headings, usage notes, and examples, and use an option's description parameter for text belonging to that option.
+
+## `OptionParser<config, ...OptionsAndHelpText>`
+
+The `OptionParser<config, ...OptionsAndHelpText>` type is the main parser type. Its template parameter pack can contain `Option<...>` and `HelpText<...>` elements. The defined *type* (including template parameters) is a compile-time description of the parser: `Option<...>` elements determine the options it recognizes, while `HelpText<...>` elements contribute only to generated help output. The *instance* of this type is the runtime parser object, which holds the parser state and performs the parsing.
 
 ### Input source setters
 
@@ -277,4 +302,4 @@ If a type `T` is requested which does not match the actually-provided input sour
 
 ### `static constexpr std::string_view getHelpString()`
 
-Returns the compile-time-generated help string for this parser. The help string is generated from the option descriptions provided in the `Option<...>` template parameters, and includes the configured prefixes and argument placeholders. It is pre-formatted to wrap at column 80, aligns the option identifiers and descriptions in a readable way, and has a terminating newline. It is suitable for direct printing to `stdout` or `stderr`.
+Returns the compile-time-generated help string for this parser. It combines option labels and descriptions with any `HelpText<...>` entries in template-parameter order, and includes the configured prefixes and argument placeholders. The result is formatted to a maximum width of 78 columns. Each emitted line ends with a newline character; if no output is generated, the returned view is empty. It is suitable for direct printing to `stdout` or `stderr`.
